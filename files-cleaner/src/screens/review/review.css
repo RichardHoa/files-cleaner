@@ -367,31 +367,15 @@
   display: none;
 }
 
-/* One table, so every group's copies line up on the same columns. */
-.duplicate-columns,
-.duplicate-copy {
-  display: grid;
-  grid-template-columns: var(--space-7) minmax(0, 1fr) var(--width-xs);
-  align-items: center;
-  column-gap: var(--space-2);
-}
-
-.duplicate-columns {
-  margin-top: var(--space-4);
-  padding: 0 var(--space-2) var(--space-1);
-  border-bottom: var(--line);
-  font-size: var(--font-xs);
-  font-weight: var(--weight-semibold);
-}
-
-.duplicate-columns > :last-child {
-  text-align: right;
+.duplicates-note {
+  font-size: inherit;
 }
 
 .duplicate-groups {
   list-style: none;
-  margin: 0;
+  margin: var(--space-3) 0 0;
   padding: 0;
+  border-top: var(--line);
 }
 
 .duplicate-group {
@@ -404,7 +388,7 @@
   align-items: baseline;
   gap: var(--space-3);
   min-width: 0;
-  margin: 0 var(--space-2) var(--space-1) calc(var(--space-7) + var(--space-2) + var(--space-2));
+  margin: 0 var(--space-2) var(--space-1);
   white-space: nowrap;
 }
 
@@ -416,9 +400,13 @@
   font-weight: var(--weight-semibold);
 }
 
-.duplicate-group-tally {
+.duplicate-group-tally,
+.duplicate-group-size {
   flex-shrink: 0;
-  font-size: var(--font-sm);
+}
+
+.duplicate-group-size {
+  font-variant-numeric: tabular-nums;
 }
 
 .duplicate-copies {
@@ -427,10 +415,15 @@
   padding: 0;
 }
 
+/* One grid, so every group's dates and ticks line up on the same columns. */
 .duplicate-copy {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--width-xs) calc(2 * var(--space-7));
+  align-items: center;
+  column-gap: var(--space-3);
   user-select: none;
   min-height: var(--space-7);
-  padding: var(--space-0-5) var(--space-2);
+  padding: 0 0 0 var(--space-5);
   border-radius: var(--radius-sm);
 }
 
@@ -438,8 +431,17 @@
   outline-offset: calc(-1 * var(--focus-width));
 }
 
+.duplicate-copy-keep-area {
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: default;
+}
+
 .duplicate-copy-keep {
-  justify-self: center;
+  width: var(--space-4);
+  height: var(--space-4);
   margin: 0;
 }
 
@@ -450,12 +452,23 @@
   min-width: 0;
 }
 
-.duplicate-copy-tag {
+.duplicate-copy-icon {
   flex: none;
+  color: var(--muted);
 }
 
-.duplicate-copy.trash .duplicate-copy-tag,
-.duplicate-copy.trash .folder-file-date {
+.duplicate-copy-filed {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.duplicate-copy-filed .icon {
   color: var(--muted);
 }
 
@@ -466,13 +479,13 @@
   white-space: nowrap;
 }
 
-.duplicate-copy.trash .duplicate-copy-folder {
+.duplicate-copy.trash .duplicate-copy-folder,
+.duplicate-copy.trash .folder-file-date {
   color: var(--muted);
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--muted) 60%, transparent);
 }
 
 .duplicate-copy .folder-file-date {
+  font-size: inherit;
   text-align: right;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
