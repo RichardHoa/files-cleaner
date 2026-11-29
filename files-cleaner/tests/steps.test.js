@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { describeDuplicateProgress, describeScanProgress, stepFlow } from "../src/main.js";
+import { scanTimeLeft, stepFlow } from "../src/main.js";
 
 const ROOT = "/Users/me/Downloads";
 const groups = [{ size: 4, copies: [{ path: `${ROOT}/a.pdf` }, { path: `${ROOT}/Old/a.pdf` }] }];
@@ -47,20 +47,11 @@ test("a failed scan shows no review and rejects for the screen to show", async (
   assert.deepEqual(calls, []);
 });
 
-test("scan progress says what was found and read, then the item it is on", () => {
-  assert.equal(
-    describeScanProgress(ROOT, { found: 1200, folders: 1, skipped: 3, current: `${ROOT}/a.pdf` }),
-    `Scanning ${ROOT}…\n1,200 files found · 1 folder read · 3 protected skipped\n${ROOT}/a.pdf`,
-  );
-});
+test("the time left comes from the pace of the current phase, without sizes or file names", () => {
+  let time = 0;
+  const estimate = scanTimeLeft(() => time);
 
-test("duplicate progress counts files while comparing, then bytes while checking, then the file it is on", () => {
-  assert.equal(
-    describeDuplicateProgress({ phase: "comparing", finished: 1200, total: 5000, current: `${ROOT}/a.pdf` }),
-    `Comparing files of the same size: 1,200 of 5,000…\n${ROOT}/a.pdf`,
-  );
-  assert.equal(
-    describeDuplicateProgress({ phase: "checking", finished: 1.5e9, total: 4e9, current: `${ROOT}/a.mov` }),
-    `Checking files that look alike: 1.5 GB of 4.0 GB…\n${ROOT}/a.mov`,
-  );
+  assert.equal(estimate({ phase: "checking", finished: 0, total: 4e9, current: `${ROOT}/a.mov` }), "Estimating time left…");
+  time = 60_000;
+  assert.equal(estimate({ phase: "checking", finished: 1e9, total: 4e9, current: `${ROOT}/b.mov` }), "About 3 min left");
 });

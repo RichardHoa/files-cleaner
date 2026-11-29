@@ -143,7 +143,7 @@ export function selection(ctx) {
       draw();
     };
     row.addEventListener("click", (event) => {
-      if (event.target.closest("button, input")) return;
+      if (event.target.closest("button, input, label")) return;
       select({ toggle: event.metaKey || event.ctrlKey, range: event.shiftKey });
     });
     row.addEventListener("keydown", (event) => {
@@ -152,7 +152,7 @@ export function selection(ctx) {
       select({ toggle: true, range: false });
     });
     row.addEventListener("dblclick", (event) => {
-      if (!event.target.closest("button, input")) openFiles([path]);
+      if (!event.target.closest("button, input, label")) openFiles([path]);
     });
     row.addEventListener("contextmenu", (event) => {
       event.preventDefault();

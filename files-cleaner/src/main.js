@@ -6,7 +6,7 @@ import * as rules from "./screens/rules/rules.js";
 import * as session from "./screens/session/session.js";
 import * as settings from "./screens/settings/settings.js";
 import { cancelAnalysis, findDuplicates, pathSeparator, recentScanRoots, scan } from "./shared/api.js";
-import { count, formatSize, plural, splitPath } from "./shared/format.js";
+import { splitPath, timeLeft } from "./shared/format.js";
 import { refreshMenu, screenMenu, setAppMenu, setScreenMenu } from "./shared/menus.js";
 import { showIntroduction, showIntroductionOnce } from "./shared/introduction.js";
 
@@ -90,26 +90,35 @@ if (root) {
 
 /** Given its commands, so the order can be tested. */
 
-export function stepFlow(api, nav) {
+export function stepFlow(api, nav, now = () => performance.now()) {
   return {
     /** `cancelled()` is asked again at the end, as Cancel may come too late to stop the commands. */
     async scanFolder(scanRoot, onProgress, cancelled = () => false) {
-      const result = await api.scan(scanRoot, (progress) => onProgress(describeScanProgress(scanRoot, progress)));
-      const duplicates = await api.findDuplicates((progress) => onProgress(describeDuplicateProgress(progress)));
+      const estimate = scanTimeLeft(now);
+      const result = await api.scan(scanRoot, () => onProgress(ESTIMATING));
+      const duplicates = await api.findDuplicates((progress) => onProgress(estimate(progress)));
       if (!cancelled()) nav.review(result, duplicates);
     },
   };
 }
 
-export function describeScanProgress(folder, { found, folders, skipped, current }) {
-  const counts = [`${plural(found, "file")} found`, `${plural(folders, "folder")} read`, `${count(skipped)} protected skipped`];
-  return `Scanning ${folder}…\n${counts.join(" · ")}\n${current}`;
-}
+// The walk has no total to measure against, so only the duplicate search is estimated.
+const ESTIMATING = "Estimating time left…";
 
-export function describeDuplicateProgress({ phase, finished, total, current }) {
-  const done =
-    phase === "comparing"
-      ? `Comparing files of the same size: ${count(finished)} of ${count(total)}…`
-      : `Checking files that look alike: ${formatSize(finished)} of ${formatSize(total)}…`;
-  return `${done}\n${current}`;
+/**
+ * Each phase counts its own unit ("comparing" files, "checking" bytes), so its pace is measured
+ * from its own first update, over the whole phase as a byte count has no fixed step.
+ */
+export function scanTimeLeft(now) {
+  let phase = null;
+  let start = null;
+  return (progress) => {
+    const sample = { at: now(), finished: progress.finished };
+    if (progress.phase !== phase) {
+      phase = progress.phase;
+      start = sample;
+    }
+    const left = timeLeft(start.at, [start, sample], progress.total);
+    return left ? left[0].toUpperCase() + left.slice(1) : ESTIMATING;
+  };
 }
