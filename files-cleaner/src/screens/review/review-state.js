@@ -240,6 +240,11 @@ export class ReviewState {
     for (const path of paths) moveFile(this.choices, this.left, path, to);
   }
 
+  /** `onto` is a sidebar item: a Suggested Folder or "left". */
+  drop(paths, onto) {
+    this.move(paths, onto === "left" ? null : onto);
+  }
+
   moveToOther(paths, folder, separator) {
     return moveToOtherFolder(this.choices, this.left, paths, folder, separator);
   }
@@ -248,7 +253,6 @@ export class ReviewState {
     mergeFolder(this.choices, this.duplicates, from, into);
   }
 
-  /** Files marked Trash keep the folder alive. */
   leaveUnsorted(choice) {
     leaveUnsorted(this.choices, this.left, this.duplicates, choice);
   }

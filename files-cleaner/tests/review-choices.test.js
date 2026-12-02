@@ -8,6 +8,7 @@ import {
   initialDuplicates,
   leaveUnsorted,
   LeftFiles,
+  matchingFolders,
   mergeFolder,
   moveFile,
   moveToOtherFolder,
@@ -180,4 +181,13 @@ test("a folder counts only the files going into it, and is trashed once every fi
   assert.deepEqual(folderTally(folder), { going: 1, trashed: false });
   folder.files.set("/d/b.pdf", "trash");
   assert.deepEqual(folderTally(folder), { going: 0, trashed: true });
+});
+
+test("the Move to picker keeps only the folders whose shown name has what was typed, in any case", () => {
+  const choices = initialChoices(["IELTS", "Lab reports", ""].map((name) => ({ name, files: [], existing: null, basis: "topic" })));
+
+  assert.deepEqual(
+    matchingFolders(choices, "  NO ", (choice) => choice.name || "No name").map((choice) => choice.name),
+    [""],
+  );
 });

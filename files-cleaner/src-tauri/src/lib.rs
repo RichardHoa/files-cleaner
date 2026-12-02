@@ -222,11 +222,15 @@ async fn scan(
     if let Err(e) = recorded {
         eprintln!("Couldn't save the Recent Scan Roots: {}", e.message);
     }
+    let journal_dir = journal_dir(&app)?;
     let result = blocking(move || {
+        // Makes it busy, so nothing is undone into it while it's scanned (ADR-0015).
+        let _busy = core::lock_scan_root(&journal_dir, &scan_root).map_err(|e| e.to_string())?;
         // A closed window can't receive progress; the scan carries on.
         core::scan_with_progress(&scan_root, &loaded.config, &cancel, |progress| {
             let _ = on_progress.send(progress);
         })
+        .map_err(|e| e.to_string())
     })
     .await?;
     *latest.0.lock().unwrap() = Some(Scanned {

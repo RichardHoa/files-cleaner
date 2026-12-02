@@ -5,16 +5,18 @@ import { el, fileMenuItems, icon, openEach, showStatus } from "../../shared/dom.
 import { plural, splitPath } from "../../shared/format.js";
 import { updateSeen } from "../../shared/introduction.js";
 import { refreshMenu, selectionLine, showMenu, withShortcut } from "../../shared/menus.js";
-import { copiesText } from "./review-choices.js";
+import { folderPicker } from "./folder-picker.js";
+import { copiesText, inSidebarOrder } from "./review-choices.js";
 
 export function selection(ctx) {
   const { state, view, pane } = ctx;
   const keep = el("button", { type: "button", className: "small" }, "Keep");
   const trash = el("button", { type: "button", className: "small" }, el("span", {}, "Mark as Trash"));
-  const moveTo = el("button", { type: "button", className: "small", ariaHasPopup: "menu" }, "Move to…");
+  const moveTo = el("button", { type: "button", className: "small", ariaHasPopup: "dialog" }, "Move to…");
   const selected = el("span", { className: "muted review-toolbar-count" });
+  const dontMake = el("button", { type: "button", className: "small review-toolbar-end" }, DONT_MAKE);
   const status = el("p", { className: "status review-toolbar-status" });
-  const toolbar = el("div", { className: "review-toolbar", role: "toolbar", ariaLabel: "Selected files" }, keep, trash, moveTo, selected, status);
+  const toolbar = el("div", { className: "review-toolbar", role: "toolbar", ariaLabel: "Selected files" }, keep, trash, moveTo, selected, dontMake, status);
   const rows = () => [...pane.querySelectorAll("[data-path]")];
   const copies = () => view.current === "duplicates";
 
@@ -59,7 +61,30 @@ export function selection(ctx) {
 
   const toggleTrash = (paths) => setTrashed(paths, !paths.every(isTrashed));
 
-  moveTo.addEventListener("click", () => showMenu(moveTargets([...view.selection])));
+  /** Many folders make a long menu, so they are picked by typing. */
+  const pickTarget = (paths) =>
+    folderPicker({
+      title: moveLabel(paths),
+      folders: inSidebarOrder(state.choices).filter((choice) => choice !== view.current),
+      label: displayName,
+      pick: (target) => move(paths, target),
+      extra: [
+        { label: "Other folder…", action: () => moveToOther(paths) },
+        ...(view.current === "left" ? [] : [{ label: LEAVE_UNSORTED, action: () => move(paths, null) }]),
+      ],
+    });
+
+  /** Rows were dragged from the pane, so the selection is what moves. */
+  const drop = (onto) => {
+    // The dragged row is redrawn away, so its dragend may never come.
+    view.dragging = false;
+    state.drop([...view.selection], onto);
+    view.selection = new Set();
+    ctx.redraw.pane();
+  };
+
+  moveTo.addEventListener("click", () => pickTarget([...view.selection]));
+  dontMake.addEventListener("click", () => ctx.sidebar.leaveUnsorted([view.current]));
   keep.addEventListener("click", () => setTrashed([...view.selection], false));
   trash.addEventListener("click", () => {
     if (copies()) setTrashed([...view.selection], true);
@@ -83,6 +108,7 @@ export function selection(ctx) {
     moveTo.hidden = copies() || none;
     moveTo.disabled = state.movable(paths) === 0;
     moveTo.title = moveTo.disabled ? "Files marked Trash aren't moved" : moveLabel(paths);
+    dontMake.hidden = !state.choices.includes(view.current);
     trash.lastChild.textContent = copies() ? "Trash" : paths.every(isTrashed) ? "Keep" : "Mark as Trash";
     trash.title = withShortcut(trash.lastChild.textContent, "trash");
     if ((paths.length > 1 || view.picked.size > 1) && !view.multiSelectSeen) {
@@ -113,7 +139,7 @@ export function selection(ctx) {
     }
     return [
       { label: paths.every(isTrashed) ? "Keep" : "Trash", shortcut: "trash", action: () => toggleTrash(paths) },
-      { label: moveLabel(paths), enabled: state.movable(paths) > 0, submenu: moveTargets(paths) },
+      { label: moveLabel(paths), enabled: state.movable(paths) > 0, action: () => pickTarget(paths) },
     ];
   }
 
@@ -154,6 +180,19 @@ export function selection(ctx) {
     });
     row.addEventListener("dblclick", (event) => {
       if (!event.target.closest("button, input, label")) openFiles([path]);
+    });
+    // A Duplicate Group's copies stay where they are, so they can't be dragged to a folder.
+    row.draggable = !copies();
+    row.addEventListener("dragstart", (event) => {
+      if (!view.selection.has(path)) select({ toggle: false, range: false });
+      if (state.movable([...view.selection]) === 0) return event.preventDefault();
+      // WebKit starts no drag without data.
+      event.dataTransfer.setData("text/plain", "");
+      event.dataTransfer.effectAllowed = "move";
+      view.dragging = true;
+    });
+    row.addEventListener("dragend", () => {
+      view.dragging = false;
     });
     row.addEventListener("contextmenu", (event) => {
       event.preventDefault();
@@ -206,7 +245,7 @@ export function selection(ctx) {
     if (!rows().some((row) => row.contains(target))) clear();
   });
 
-  return { toolbar, draw, selectable, copyMenu, move, clearStatus: () => showStatus(status, ""), menuItems };
+  return { toolbar, draw, selectable, copyMenu, move, drop, clearStatus: () => showStatus(status, ""), menuItems };
 }
 
 // The way Finder selects rows, which users expect on this screen.
@@ -240,6 +279,8 @@ export const displayName = (choice) => choice.name.trim() || "No name";
 export const UNSORTED = "Unsorted";
 
 export const LEAVE_UNSORTED = "Leave unsorted";
+
+export const DONT_MAKE = "Don't make this folder";
 
 export const trashedMark = () => el("span", { className: "folder-file-trashed", role: "img", ariaLabel: "Trashed", title: "Trashed" }, icon("trash"));
 

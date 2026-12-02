@@ -69,7 +69,7 @@ The safety-critical part. Its public functions (re-exported from `lib.rs`) are t
 | `duplicates` | Duplicate Groups: size, then partial hash, then full BLAKE3 |
 | `suggested_folders`, `planner` | Turn the user's choices on the Review screen into a Plan of Operations |
 | `executor` | Runs a Plan as a Session; Undo, Redo, Retry |
-| `journal`, `database` | The Journal in SQLite, and the lock that lets one Session run at a time |
+| `journal`, `database` | The Journal in SQLite, and the lock per Scan Root that lets one Session run at a time there and marks it busy (ADR-0015) |
 | `session_journal` | Reads a Session's Journal back into the state of each Operation. Used by `executor` and `sessions` |
 | `sessions` | Past Sessions for the History screens |
 | `forget` | Forget all files: Sessions, Recent Scan Roots and the reading pace, with the card store the shell passes in |

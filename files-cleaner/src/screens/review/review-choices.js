@@ -119,9 +119,13 @@ export function planDuplicates(duplicates) {
     .filter(({ trash }) => trash.length > 0);
 }
 
+/** An existing folder goes where whatever matched it does; one the user made counts as a topic. */
+const sectionOf = (basis) => (basis === "rule" || basis === "kind" ? basis : "topic");
+
 export function initialChoices(folders) {
   return folders.map((folder) => ({
     folder,
+    section: sectionOf(folder.basis),
     name: folder.name,
     choice: folder.existing ? "addTo" : "createHere",
     elsewhere: null,
@@ -151,18 +155,33 @@ export function mergeFolder(choices, duplicates, from, into) {
   dropFolder(choices, duplicates, from, into);
 }
 
-/** Files marked Trash keep their folder until it is run. */
+/** "Don't make this folder": a mark Trash belongs to the file, so it goes to Unsorted too. */
 export function leaveUnsorted(choices, left, duplicates, choice) {
   for (const [path, file] of choice.files) {
-    if (file === "trash") continue;
-    choice.files.delete(path);
     left.add(path);
+    if (file === "trash") left.trashed.add(path);
   }
-  for (const { emptyPlace } of duplicates) {
-    if (emptyPlace?.choice === choice && emptyPlace.file !== "trash") emptyPlace.choice = null;
-  }
-  if (choice.files.size === 0) dropFolder(choices, duplicates, choice, null);
+  choice.files.clear();
+  dropFolder(choices, duplicates, choice, null);
 }
+
+const SECTIONS = [
+  ["topic", "By topic"],
+  ["kind", "By file type"],
+  ["rule", "From your Rules"],
+];
+
+/** Empty sections are left out. */
+export const foldersBySection = (choices) =>
+  SECTIONS.map(([section, label]) => [label, choices.filter((choice) => choice.section === section)]).filter(([, listed]) => listed.length > 0);
+
+export const inSidebarOrder = (choices) => foldersBySection(choices).flatMap(([, listed]) => listed);
+
+/** Matches the name as shown, so a folder shown as "No name" is found by typing that. */
+export const matchingFolders = (choices, typed, label) => {
+  const text = typed.trim().toLowerCase();
+  return choices.filter((choice) => label(choice).toLowerCase().includes(text));
+};
 
 function fileFate(choice, path, separator) {
   if (choice.files.get(path) === "trash") return "trash";

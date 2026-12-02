@@ -1,9 +1,9 @@
-// Reads like Finder's sidebar. Nothing in it is dragged, on purpose.
+// Reads like Finder's sidebar. Files are dropped on it, but nothing in it is dragged, on purpose.
 import { el, icon, showStatus } from "../../shared/dom.js";
 import { count, plural } from "../../shared/format.js";
 import { showMenu } from "../../shared/menus.js";
-import { folderTally, nameMissing, trashedCopiesIn } from "./review-choices.js";
-import { clickSelection, displayName, UNSORTED } from "./selection.js";
+import { folderTally, foldersBySection, inSidebarOrder, nameMissing, trashedCopiesIn } from "./review-choices.js";
+import { clickSelection, displayName, DONT_MAKE, UNSORTED } from "./selection.js";
 
 const WAITING_ON_USER = { offer: "Download models", ask: "Waiting for you" };
 
@@ -35,7 +35,7 @@ export function sidebar(ctx) {
   /** As in Finder: the whole selection when `choice` is in it, else `choice` alone. */
   const actedOn = (choice) => (view.picked.has(choice) ? state.choices.filter((other) => view.picked.has(other)) : [choice]);
   const pick = (choice, { toggle, range }) => {
-    const picked = clickSelection(view.picked, state.choices, view.pickAnchor, choice, { toggle, range });
+    const picked = clickSelection(view.picked, inSidebarOrder(state.choices), view.pickAnchor, choice, { toggle, range });
     if (picked.size === 0) return;
     if (!range) view.pickAnchor = choice;
     const [only] = picked;
@@ -66,7 +66,7 @@ export function sidebar(ctx) {
       el("h2", { className: "folder-sidebar-section" }, "Suggested Folders"),
       ...(state.phase === "ready"
         ? [
-            ...state.choices.map(choiceItem),
+            ...foldersBySection(state.choices).flatMap(([label, listed]) => [el("h3", { className: "folder-sidebar-group" }, label), ...listed.map(choiceItem)]),
             // The rest of the files are still read, beside the Rules' folders.
             ...(state.more ? [sidebarItem("folders", state.more === "reading" ? "Reading…" : "Reading failed", null)] : []),
             newFolder,
@@ -126,31 +126,45 @@ export function sidebar(ctx) {
       });
       item.addEventListener("contextmenu", (event) => folderMenu(section, item, event));
     }
+    if (state.choices.includes(section) || section === "left") dropTarget(item, section);
     return item;
+  }
+
+  /** Dropping does what Move to does. */
+  function dropTarget(item, section) {
+    const accepts = () => view.dragging && section !== view.current;
+    item.addEventListener("dragover", (event) => {
+      if (!accepts()) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      item.classList.add("drop-target");
+    });
+    item.addEventListener("dragleave", () => item.classList.remove("drop-target"));
+    item.addEventListener("drop", (event) => {
+      item.classList.remove("drop-target");
+      if (!accepts()) return;
+      event.preventDefault();
+      ctx.selection.drop(section);
+    });
   }
 
   const mergeTargets = (choice) =>
     state.choices.filter((other) => other !== choice).map((into) => ({ label: displayName(into), action: () => merge(choice, into) }));
 
+  /** "Don't make this folder" is the pane's toolbar button, so the ⋯ menu leaves it out. */
   function folderMenuItems(choice) {
     const others = mergeTargets(choice);
-    const { going } = folderTally(choice);
     return [
       { label: "Rename", shortcut: "rename", action: () => renameListed(choice) },
       { label: "Merge into…", enabled: others.length > 0, submenu: others },
-      { separator: true },
-      { label: `Leave ${plural(going, "file")} unsorted`, enabled: going > 0, action: () => leaveUnsorted([choice]) },
     ];
   }
 
   function folderMenu(choice, item, event) {
     event.preventDefault();
     const chosen = actedOn(choice);
-    if (chosen.length === 1) return showMenu(folderMenuItems(choice));
-    const folders = plural(chosen.length, "folder");
-    showMenu([
-      { label: `Leave files of ${folders} unsorted`, enabled: chosen.some((other) => folderTally(other).going > 0), action: () => leaveUnsorted(chosen) },
-    ]);
+    if (chosen.length === 1) return showMenu([...folderMenuItems(choice), { separator: true }, { label: DONT_MAKE, action: () => leaveUnsorted([choice]) }]);
+    showMenu([{ label: `Don't make ${plural(chosen.length, "folder")}`, action: () => leaveUnsorted(chosen) }]);
   }
 
   function renameListed(choice) {
@@ -225,5 +239,5 @@ export function sidebar(ctx) {
     return field;
   }
 
-  return { node, draw, showProgress, menuItems, folderMenuItems };
+  return { node, draw, showProgress, menuItems, folderMenuItems, leaveUnsorted };
 }

@@ -40,7 +40,7 @@ pub use executor::{
 };
 pub use folder_name::safe_folder_name;
 pub use forget::{forget_all_files, FileRecords};
-pub use journal::{lock_sessions, SessionError, SessionLock};
+pub use journal::{busy_scan_root, lock_scan_root, lock_sessions, SessionError, SessionLock};
 pub use model_link::{describing_model_link, ModelLink};
 pub use os_trash::{OsTrash, SystemTrash};
 pub use planner::{

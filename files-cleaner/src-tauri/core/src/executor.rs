@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::clash;
-use crate::journal::{lock_sessions, Journal, Journals, OutcomeKind, Phase, Record, SessionError};
+use crate::journal::{
+    busy_scan_root_besides, lock_scan_root, Journal, Journals, OutcomeKind, Phase, Record,
+    SessionError, SessionLock,
+};
 use crate::os_trash::{OsTrash, TRASH_PLACE};
 use crate::planner::{Operation, OperationKind, Plan, Reason, SourceState};
 use crate::protection::is_os_metadata_file;
@@ -180,7 +183,7 @@ pub fn run_with_progress(
     cancel: &AtomicBool,
     on_progress: impl FnMut(RunProgress),
 ) -> Result<Summary, SessionError> {
-    let _lock = lock_sessions(journal_dir)?;
+    let _lock = lock_scan_root(journal_dir, &plan.root)?;
     let approved: HashSet<&str> = approved.iter().map(String::as_str).collect();
     let runs = |op: &&Operation| {
         approved.contains(op.id.as_str())
@@ -402,7 +405,7 @@ pub fn undo_with_progress(
     trash: &dyn OsTrash,
     on_progress: impl FnMut(RunProgress),
 ) -> Result<Summary, SessionError> {
-    let _lock = lock_sessions(journal_dir)?;
+    let _lock = lock_scan_root_of_session(journal_dir, session_id)?;
     let (summary, _) = undo_locked(
         session_id,
         operation_ids,
@@ -414,7 +417,7 @@ pub fn undo_with_progress(
     Ok(summary)
 }
 
-/// The caller holds the Sessions lock.
+/// The caller holds the Session's Scan Root lock.
 fn undo_locked(
     session_id: &str,
     operation_ids: Option<&[String]>,
@@ -432,6 +435,10 @@ fn undo_locked(
         .in_state(OperationState::Done, only.as_ref())
         .rev()
         .collect();
+    // Stopping a Run must always put everything back.
+    if phase != RunPhase::PuttingBack {
+        refuse_if_busy(journal_dir, &session, &operations)?;
+    }
     let mut summary = Summary::new(session.header.id.clone());
     let mut progress = Progress::new(operations.len(), phase, on_progress);
     let mut settled: HashSet<String> = HashSet::new();
@@ -612,13 +619,14 @@ pub fn redo_with_progress(
     trash: &dyn OsTrash,
     on_progress: impl FnMut(RunProgress),
 ) -> Result<Summary, SessionError> {
-    let _lock = lock_sessions(journal_dir)?;
+    let _lock = lock_scan_root_of_session(journal_dir, session_id)?;
     let (session, mut journal) = reopen(journal_dir, session_id, trash)?;
     let only: HashSet<&str> = operation_ids.iter().map(String::as_str).collect();
 
     let operations: Vec<&JournaledOperation> = session
         .in_state(OperationState::Undone, Some(&only))
         .collect();
+    refuse_if_busy(journal_dir, &session, &operations)?;
     let mut summary = Summary::new(session.header.id.clone());
     let mut progress = Progress::new(operations.len(), RunPhase::Running, on_progress);
     apply_each(
@@ -669,7 +677,7 @@ pub fn retry_with_progress(
     trash: &dyn OsTrash,
     on_progress: impl FnMut(RunProgress),
 ) -> Result<Summary, SessionError> {
-    let _lock = lock_sessions(journal_dir)?;
+    let _lock = lock_scan_root_of_session(journal_dir, session_id)?;
     let (session, mut journal) = reopen(journal_dir, session_id, trash)?;
     let only: HashSet<&str> = operation_ids.iter().map(String::as_str).collect();
 
@@ -677,8 +685,10 @@ pub fn retry_with_progress(
         matches!(op.state, OperationState::Skipped | OperationState::Failed)
             && only.contains(op.id.as_str())
     };
-    let total = session.operations.iter().filter(retried).count();
-    let operations = session.operations.iter().filter(retried).map(|op| {
+    let retrying: Vec<&JournaledOperation> = session.operations.iter().filter(retried).collect();
+    refuse_if_busy(journal_dir, &session, &retrying)?;
+    let total = retrying.len();
+    let operations = retrying.into_iter().map(|op| {
         to_run(
             &op.id,
             op.kind,
@@ -700,6 +710,34 @@ pub fn retry_with_progress(
     )?;
     progress.finish(&session.header.scan_root);
     Ok(summary)
+}
+
+fn lock_scan_root_of_session(
+    journal_dir: &Path,
+    session_id: &str,
+) -> Result<SessionLock, SessionError> {
+    let header = Journals::open(journal_dir)?.header(session_id)?;
+    lock_scan_root(journal_dir, &header.scan_root)
+}
+
+/// The Session's own Scan Root is locked by now, but a file may be in another
+/// one, nested in or around it.
+fn refuse_if_busy(
+    journal_dir: &Path,
+    session: &SessionJournal,
+    operations: &[&JournaledOperation],
+) -> Result<(), SessionError> {
+    let held = Some(session.header.scan_root.as_path());
+    // A file in the System Trash is in no Scan Root.
+    let touched = operations.iter().flat_map(|op| {
+        std::iter::once(&op.source).chain(op.destination.as_ref().filter(|_| !op.in_system_trash))
+    });
+    for path in touched {
+        if let Some(root) = busy_scan_root_besides(journal_dir, path, held)? {
+            return Err(SessionError::ScanRootBusy(root));
+        }
+    }
+    Ok(())
 }
 
 fn reopen(

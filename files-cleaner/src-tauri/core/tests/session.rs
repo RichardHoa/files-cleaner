@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{
@@ -13,10 +15,10 @@ use common::{
     undo, undo_operations, undo_with_progress, write, FakeTrash,
 };
 use files_cleaner_core::{
-    self as core, delete_all_sessions, forget_all_files, list_sessions, lock_sessions,
+    self as core, delete_all_sessions, forget_all_files, list_sessions, lock_scan_root,
     recent_scan_roots, record_recent_scan_root, scan, session_details, FileChoice, FileRecords,
     FolderChoice, OperationKind, OperationState, OsTrash, Plan, Reason, RunPhase, SessionDetails,
-    SessionError, SessionInfo, SessionStatus, SuggestedFolderChoice,
+    SessionError, SessionInfo, SessionStatus, SuggestedFolderChoice, Summary,
 };
 use tempfile::TempDir;
 
@@ -572,22 +574,88 @@ fn undoing_a_partly_undone_session_again_retries_what_was_skipped() {
 }
 
 #[test]
-fn only_one_session_runs_at_a_time() {
+fn only_one_session_runs_at_a_time_in_a_scan_root() {
     let dir = messy_folder();
     let journal = journal_dir();
     let plan = plan_for(dir.path());
     let summary = run(&plan, &all_ids(&plan), journal.path()).unwrap();
 
-    let _held = lock_sessions(journal.path()).unwrap();
+    let _held = lock_scan_root(journal.path(), dir.path()).unwrap();
 
     assert!(matches!(
         run(&plan, &all_ids(&plan), journal.path()),
-        Err(SessionError::Busy)
+        Err(SessionError::ScanRootBusy(_))
     ));
     assert!(matches!(
         undo(summary.session_id.as_deref().unwrap(), journal.path()),
-        Err(SessionError::Busy)
+        Err(SessionError::ScanRootBusy(_))
     ));
+}
+
+/// `during` runs while the Run is paused before its first Operation.
+fn while_running<T>(plan: &Plan, journal: &Path, during: impl FnOnce() -> T) -> (Summary, T) {
+    let (inside_tx, inside_rx) = mpsc::channel();
+    let (go_tx, go_rx) = mpsc::channel::<()>();
+    thread::scope(|scope| {
+        let running = scope.spawn(move || {
+            run_with_progress(plan, &all_ids(plan), journal, |_| {
+                if inside_tx.send(()).is_ok() {
+                    let _ = go_rx.recv_timeout(Duration::from_secs(10));
+                }
+            })
+        });
+        inside_rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the Run reached its first Operation");
+        let result = during();
+        go_tx.send(()).unwrap();
+        (running.join().unwrap().unwrap(), result)
+    })
+}
+
+#[test]
+fn sessions_in_separate_scan_roots_run_side_by_side() {
+    let downloads = messy_folder();
+    let desktop = messy_folder();
+    let journal = journal_dir();
+    let downloads_plan = plan_for(downloads.path());
+    let desktop_plan = plan_for(desktop.path());
+
+    let (downloads_summary, desktop_summary) =
+        while_running(&downloads_plan, journal.path(), || {
+            run(&desktop_plan, &all_ids(&desktop_plan), journal.path()).unwrap()
+        });
+
+    assert_eq!(downloads_summary.done.len(), 2);
+    assert_eq!(desktop_summary.done.len(), 2);
+}
+
+#[test]
+fn undo_into_a_scan_root_running_a_session_is_refused_as_busy() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let earlier = run(&plan, &[id_of(&plan, "a/copy.txt")], journal.path()).unwrap();
+    let later = Plan {
+        operations: plan
+            .operations
+            .iter()
+            .filter(|op| op.relative_path.join("/") == "b/c/copy.txt")
+            .cloned()
+            .collect(),
+        ..plan.clone()
+    };
+
+    let (_, refused) = while_running(&later, journal.path(), || {
+        undo(earlier.session_id.as_deref().unwrap(), journal.path())
+    });
+
+    let Err(error @ SessionError::ScanRootBusy(_)) = refused else {
+        panic!("expected the busy error, got {refused:?}");
+    };
+    let name = dir.path().file_name().unwrap().to_string_lossy();
+    assert_eq!(error.to_string(), format!("{name} is busy"));
+    assert!(!dir.path().join("a/copy.txt").exists());
 }
 
 #[test]

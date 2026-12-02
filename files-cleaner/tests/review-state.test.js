@@ -41,17 +41,29 @@ test("moving files skips one marked Trash, which keeps its mark where it is", ()
   assert.deepEqual([...labs.files.keys()], ["/d/c.pdf", "/d/b.pdf"]);
 });
 
-test("leaving a folder's files unsorted takes only those not marked Trash, and the folder stays with the rest", () => {
+test("not making a folder sends all its files to Unsorted, marks Trash kept, and the folder goes away", () => {
   const state = twoFolders();
   const [ielts, labs] = state.choices;
   state.setFile(ielts, "/d/a.pdf", "trash");
 
   state.leaveUnsorted(ielts);
-  state.leaveUnsorted(labs);
 
-  assert.deepEqual([...state.left], ["/d/b.pdf", "/d/c.pdf"]);
-  assert.deepEqual(state.choices, [ielts]);
-  assert.deepEqual(folderTally(ielts), { going: 0, trashed: true });
+  assert.deepEqual([...state.left], ["/d/a.pdf", "/d/b.pdf"]);
+  assert.deepEqual([...state.left.trashed], ["/d/a.pdf"]);
+  assert.deepEqual(state.choices, [labs]);
+});
+
+test("dragging files onto a folder or onto Unsorted gives the same state as Move to", () => {
+  const dragged = twoFolders();
+  const moved = twoFolders();
+
+  dragged.drop(["/d/a.pdf"], dragged.choices[1]);
+  dragged.drop(["/d/b.pdf"], "left");
+  moved.move(["/d/a.pdf"], moved.choices[1]);
+  moved.move(["/d/b.pdf"], null);
+
+  assert.deepEqual(planChoices(dragged.choices, dragged.left), planChoices(moved.choices, moved.left));
+  assert.deepEqual([...dragged.left], [...moved.left]);
 });
 
 test("trashing every file of a folder grays it out in the sidebar and plans each file as a Trash, with no folder made", () => {

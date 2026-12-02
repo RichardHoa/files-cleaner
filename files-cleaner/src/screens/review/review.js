@@ -39,6 +39,8 @@ export async function render(root, appNav, result, duplicateGroups) {
     duplicatesShown: FILES_SHOWN,
     readingProgress: "",
     running: false,
+    // Files from the pane are being dragged, so sidebar items take a drop.
+    dragging: false,
     // Assumed seen until loaded, so the hint doesn't flash.
     multiSelectSeen: true,
   };

@@ -131,6 +131,19 @@
   color: var(--muted);
 }
 
+.folder-sidebar-group {
+  margin: var(--space-2) 0 var(--space-0-5);
+  padding: 0 var(--space-2);
+  font-size: var(--font-xs);
+  font-weight: normal;
+  color: var(--muted);
+}
+
+.folder-sidebar-item.drop-target {
+  background: var(--selected);
+  box-shadow: inset 0 0 0 var(--border-width) var(--accent);
+}
+
 .folder-pane {
   position: relative;
   min-width: 0;
@@ -171,6 +184,46 @@
 
 .review-toolbar-count {
   font-size: var(--font-sm);
+}
+
+.review-toolbar-end {
+  margin-left: auto;
+}
+
+.folder-picker {
+  width: min(360px, var(--sheet-room));
+}
+
+.folder-picker-filter {
+  box-sizing: border-box;
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: var(--line-control);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+
+.folder-picker-list {
+  max-height: calc(8 * var(--row-height));
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.folder-picker-option {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: default;
+}
+
+.folder-picker-option[aria-selected="true"] {
+  background: var(--selected);
 }
 
 .review-toolbar-status {

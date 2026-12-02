@@ -21,6 +21,7 @@ const DATABASE_FILE_NAME: &str = "journal.sqlite";
 /// One file per Session, before ADR-0012.
 const OLD_EXTENSION: &str = "jsonl";
 const LOCK_FILE_NAME: &str = "sessions.lock";
+const SCAN_ROOT_LOCKS_FOLDER: &str = "scan-roots";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,8 +92,13 @@ pub enum Record {
 #[derive(Debug)]
 pub enum SessionError {
     Busy,
+    /// Scanning or running a Session (ADR-0015).
+    ScanRootBusy(PathBuf),
     UnknownSession(String),
-    BadJournal { session: String, problem: String },
+    BadJournal {
+        session: String,
+        problem: String,
+    },
     Io(io::Error),
 }
 
@@ -102,6 +108,10 @@ impl fmt::Display for SessionError {
             SessionError::Busy => f.write_str(
                 "Another Session or Undo is in progress; try again once it has finished",
             ),
+            SessionError::ScanRootBusy(root) => match root.file_name() {
+                Some(name) => write!(f, "{} is busy", name.to_string_lossy()),
+                None => write!(f, "{} is busy", root.display()),
+            },
             SessionError::UnknownSession(id) => write!(f, "There is no Session {id}"),
             SessionError::BadJournal { session, problem } => {
                 write!(f, "The Journal of Session {session} is damaged: {problem}")
@@ -121,20 +131,112 @@ impl From<io::Error> for SessionError {
 
 /// The OS releases it if the app crashes, so a crash never leaves it locked.
 pub struct SessionLock {
-    _file: File,
+    /// Shared while one Scan Root is locked, exclusive for all of them.
+    _all: File,
+    _scan_root: Option<File>,
 }
 
+/// Every Scan Root at once, for work on all the Journals.
 pub fn lock_sessions(journal_dir: &Path) -> Result<SessionLock, SessionError> {
-    fs::create_dir_all(journal_dir)?;
-    let file = OpenOptions::new()
+    let all = open_lock(&journal_dir.join(LOCK_FILE_NAME))?;
+    match all.try_lock() {
+        Ok(()) => Ok(SessionLock {
+            _all: all,
+            _scan_root: None,
+        }),
+        Err(TryLockError::WouldBlock) => Err(SessionError::Busy),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Held while scanning or running a Session there (ADR-0015). Scans of the
+/// same or nested Scan Roots are never open together, so only the root itself
+/// is locked.
+pub fn lock_scan_root(journal_dir: &Path, scan_root: &Path) -> Result<SessionLock, SessionError> {
+    let all = open_lock(&journal_dir.join(LOCK_FILE_NAME))?;
+    match all.try_lock_shared() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(SessionError::Busy),
+        Err(TryLockError::Error(e)) => return Err(e.into()),
+    }
+    // The same folder as the Sessions run from it, which were planned from a
+    // canonical Scan Root.
+    let canonical = fs::canonicalize(scan_root).unwrap_or_else(|_| scan_root.to_path_buf());
+    let root = open_lock(&scan_root_lock(journal_dir, &canonical))?;
+    match root.try_lock() {
+        Ok(()) => Ok(SessionLock {
+            _all: all,
+            _scan_root: Some(root),
+        }),
+        Err(TryLockError::WouldBlock) => Err(SessionError::ScanRootBusy(scan_root.to_path_buf())),
+        Err(TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Probing takes a lock for an instant, so a Session starting in that instant
+/// may be refused as busy.
+pub fn busy_scan_root(journal_dir: &Path, path: &Path) -> io::Result<Option<PathBuf>> {
+    busy_scan_root_besides(journal_dir, path, None)
+}
+
+/// `held` is the caller's own, which would otherwise count as busy.
+pub(crate) fn busy_scan_root_besides(
+    journal_dir: &Path,
+    path: &Path,
+    held: Option<&Path>,
+) -> io::Result<Option<PathBuf>> {
+    let path: PathBuf = path.components().collect();
+    let held = held.map(key);
+    for folder in path.ancestors() {
+        if held.as_deref() == Some(key(folder).as_str()) {
+            continue;
+        }
+        let file = match File::open(scan_root_lock(journal_dir, folder)) {
+            Ok(file) => file,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
+        };
+        match file.try_lock_shared() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => return Ok(Some(folder.to_path_buf())),
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
+    Ok(None)
+}
+
+fn open_lock(path: &Path) -> io::Result<File> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
-        .open(journal_dir.join(LOCK_FILE_NAME))?;
-    match file.try_lock() {
-        Ok(()) => Ok(SessionLock { _file: file }),
-        Err(TryLockError::WouldBlock) => Err(SessionError::Busy),
-        Err(TryLockError::Error(e)) => Err(e.into()),
+        .open(path)
+}
+
+/// Named by a hash, as a path can't be a file name.
+fn scan_root_lock(journal_dir: &Path, scan_root: &Path) -> PathBuf {
+    let name = blake3::hash(key(scan_root).as_bytes()).to_hex();
+    journal_dir
+        .join(SCAN_ROOT_LOCKS_FOLDER)
+        .join(format!("{name}.lock"))
+}
+
+/// Letter case is ignored, erring towards seeing the same Scan Root.
+fn key(path: &Path) -> String {
+    path.components()
+        .collect::<PathBuf>()
+        .to_string_lossy()
+        .to_lowercase()
+}
+
+/// Only while nothing holds them.
+pub(crate) fn remove_scan_root_locks(journal_dir: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(journal_dir.join(SCAN_ROOT_LOCKS_FOLDER)) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -222,12 +324,7 @@ impl Journals {
     }
 
     pub fn read(&self, id: &str) -> Result<(SessionHeader, Vec<Record>), SessionError> {
-        if !session_id::is_valid(id) {
-            return Err(SessionError::UnknownSession(id.to_string()));
-        }
-        let Some(header) = header(&self.db, id).map_err(sql)? else {
-            return Err(SessionError::UnknownSession(id.to_string()));
-        };
+        let header = self.header(id)?;
         let mut query = self
             .db
             .prepare("SELECT seq, record FROM records WHERE session_id = ?1 ORDER BY seq")
@@ -247,6 +344,15 @@ impl Journals {
             records.push(record);
         }
         Ok((header, records))
+    }
+
+    pub fn header(&self, id: &str) -> Result<SessionHeader, SessionError> {
+        if !session_id::is_valid(id) {
+            return Err(SessionError::UnknownSession(id.to_string()));
+        }
+        header(&self.db, id)
+            .map_err(sql)?
+            .ok_or_else(|| SessionError::UnknownSession(id.to_string()))
     }
 
     pub fn session_ids(&self) -> io::Result<Vec<String>> {
