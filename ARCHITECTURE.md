@@ -72,6 +72,7 @@ The safety-critical part. Its public functions (re-exported from `lib.rs`) are t
 | `journal`, `database` | The Journal in SQLite, and the lock that lets one Session run at a time |
 | `session_journal` | Reads a Session's Journal back into the state of each Operation. Used by `executor` and `sessions` |
 | `sessions` | Past Sessions for the History screens |
+| `forget` | Forget all files: Sessions, Recent Scan Roots and the reading pace, with the card store the shell passes in |
 | `os_trash/` | Sends items to the System Trash and back. One file per OS |
 | `config`, `recent`, `atomic_file` | Small JSON settings files, replaced atomically |
 

@@ -52,6 +52,13 @@ button.primary {
   color: var(--on-accent);
 }
 
+/* The blue button turns red while what it started can be stopped. */
+button.stop {
+  background: var(--error);
+  border-color: var(--error);
+  color: var(--on-error);
+}
+
 button:disabled {
   opacity: var(--opacity-disabled);
   cursor: default;

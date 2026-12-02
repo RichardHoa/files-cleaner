@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::journal::{Journals, OutcomeKind, Phase, Record, SessionError, SessionHeader};
 use crate::os_trash::TRASH_PLACE;
-use crate::planner::{OperationKind, SourceState};
+use crate::planner::{OperationKind, Reason, SourceState};
 use crate::scanner::exists;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -29,6 +29,8 @@ pub(crate) struct JournaledOperation {
     pub destination: Option<PathBuf>,
     pub in_system_trash: bool,
     pub planned: SourceState,
+    /// `None` in older Journals.
+    pub reason: Option<Reason>,
     pub state: OperationState,
     pub note: Option<String>,
     /// A crash cut this pass short, maybe after the item moved.
@@ -44,6 +46,7 @@ impl JournaledOperation {
                 source: self.source.clone(),
                 destination: self.destination.clone(),
                 planned: self.planned,
+                reason: self.reason.clone(),
             },
             Phase::Undo | Phase::Redo => Record::Intent {
                 operation_id: self.id.clone(),
@@ -122,6 +125,7 @@ impl SessionJournal {
                 source,
                 destination,
                 planned,
+                reason,
             } => {
                 let op = JournaledOperation {
                     id: operation_id.clone(),
@@ -130,6 +134,7 @@ impl SessionJournal {
                     destination: destination.clone(),
                     in_system_trash: false,
                     planned: *planned,
+                    reason: reason.clone(),
                     state: OperationState::Started,
                     note: None,
                     interrupted: Some(Phase::Run),

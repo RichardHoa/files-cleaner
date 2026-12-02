@@ -1,7 +1,7 @@
 // Rows have no buttons on purpose: every action on files comes from the toolbar or a menu.
-import { describeError, onAnotherDisk, pickFolder } from "../../shared/api.js";
+import { describeError, onAnotherDisk, pathSeparator, pickFolder } from "../../shared/api.js";
 import { drawMore, el, icon, showStatus } from "../../shared/dom.js";
-import { count, formatDate, formatSize, plural } from "../../shared/format.js";
+import { count, formatDate, formatSize, plural, trashPlace } from "../../shared/format.js";
 import { showMenu } from "../../shared/menus.js";
 import { describeRule } from "../rules/rules.js";
 import { byKindNewestFirst, nameMissing, otherKeptCopies } from "./review-choices.js";
@@ -20,7 +20,7 @@ export const foldersNote = (rootName) =>
   `Folders for the loose files in ${rootName}. Each file is moved into the folder shown; nothing is trashed unless you mark it.`;
 
 export function folderPanes(ctx) {
-  const { state } = ctx;
+  const { state, view } = ctx;
   const panels = new WeakMap();
 
   const summaryOf = (path) => state.summaryOf(path) ?? fileName(path);
@@ -56,6 +56,35 @@ export function folderPanes(ctx) {
       stay,
       el("p", { className: "note" }, state.grouping.folders.length > 0 ? "No folders are left." : "No files here are alike enough to share a folder."),
       ...leftLists([...state.left], row),
+    ];
+  }
+
+  /** Only after a Move, as only then are the folders really empty. */
+  function emptiedPanel() {
+    const row = (op) => {
+      const name = `${op.relativePath.join("/")}/`;
+      const tick = el("input", {
+        type: "checkbox",
+        className: "duplicate-copy-keep",
+        checked: state.emptiedTicked.has(op.id),
+        disabled: Boolean(op.error) || view.running,
+        ariaLabel: `Trash ${name}`,
+      });
+      tick.addEventListener("change", () => {
+        state.tickEmptied(op.id, tick.checked);
+        ctx.redraw.all();
+      });
+      return el(
+        "li",
+        { className: "folder-file" },
+        el("span", { className: "folder-file-name", title: op.error ?? op.source }, name),
+        el("label", { className: "duplicate-copy-keep-area" }, tick),
+      );
+    };
+    return [
+      el("h2", {}, "Emptied Folders"),
+      el("p", { className: "pane-note muted" }, `The move left these empty. Tick the ones to send to the ${trashPlace(pathSeparator)}.`),
+      el("ul", { className: "folder-files", ariaLabel: "Emptied Folders" }, ...state.emptied.map(row)),
     ];
   }
 
@@ -178,5 +207,5 @@ export function folderPanes(ctx) {
     ]);
   }
 
-  return { panel, drawName: (choice) => panel(choice).drawName(), leftPanel };
+  return { panel, drawName: (choice) => panel(choice).drawName(), leftPanel, emptiedPanel };
 }

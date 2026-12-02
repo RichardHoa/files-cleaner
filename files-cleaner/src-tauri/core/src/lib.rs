@@ -8,6 +8,7 @@ mod download_hosts;
 mod duplicates;
 mod executor;
 mod folder_name;
+mod forget;
 mod journal;
 mod model_link;
 mod os_trash;
@@ -38,11 +39,13 @@ pub use executor::{
     RunProgress, Summary,
 };
 pub use folder_name::safe_folder_name;
+pub use forget::{forget_all_files, FileRecords};
 pub use journal::{lock_sessions, SessionError, SessionLock};
 pub use model_link::{describing_model_link, ModelLink};
 pub use os_trash::{OsTrash, SystemTrash};
 pub use planner::{
-    build_plan, build_plan_with_progress, Operation, OperationKind, Plan, Reason, SourceState,
+    build_emptied_folders_plan, build_plan, build_plan_with_progress, Operation, OperationKind,
+    Plan, Reason, SourceState,
 };
 pub use recent::{
     recent_scan_roots, record_recent_scan_root, remove_recent_scan_root, RecentScanRoot,

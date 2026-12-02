@@ -113,14 +113,26 @@ pub fn build_plan_with_progress(
             ));
         }
     }
-    finish(root, os_trash, operations, Vec::new())
+    finish(root, os_trash, operations, Vec::new(), &[])
 }
 
+/// Folders an earlier Session emptied: they are offered only once that Move
+/// has run, so they are checked as they are now.
+pub fn build_emptied_folders_plan(
+    scan: &ScanResult,
+    os_trash: &dyn OsTrash,
+    folders: &[PathBuf],
+) -> Plan {
+    finish(&scan.root, os_trash, Vec::new(), Vec::new(), folders)
+}
+
+/// `emptied_before` are offered as Emptied Folders too if they are empty.
 pub(crate) fn finish(
     root: &Path,
     os_trash: &dyn OsTrash,
     mut operations: Vec<Operation>,
     mut created: Vec<(PathBuf, Reason)>,
+    emptied_before: &[PathBuf],
 ) -> Plan {
     operations.sort_by(|a, b| a.relative_path.cmp(&b.relative_path));
 
@@ -147,7 +159,7 @@ pub(crate) fn finish(
     for op in &mut operations {
         op.error = why_not(op);
     }
-    let emptied = emptied_folders(root, &operations);
+    let emptied = emptied_folders(root, &operations, emptied_before);
     for folder in emptied {
         let mut op = trash_emptied_folder(root, &folder);
         op.error = why_not(&op);
@@ -181,7 +193,11 @@ fn across_disks(op: &Operation) -> Option<String> {
 }
 
 /// Only the topmost of nested ones: trashing it takes the others along.
-fn emptied_folders(root: &Path, operations: &[Operation]) -> Vec<PathBuf> {
+fn emptied_folders(
+    root: &Path,
+    operations: &[Operation],
+    emptied_before: &[PathBuf],
+) -> Vec<PathBuf> {
     let runs = |op: &&Operation| op.error.is_none();
     let leaving: HashSet<&Path> = operations
         .iter()
@@ -203,6 +219,12 @@ fn emptied_folders(root: &Path, operations: &[Operation]) -> Vec<PathBuf> {
                 .skip(1)
                 .take_while(|folder| folder.starts_with(root) && *folder != root)
         })
+        .chain(
+            emptied_before
+                .iter()
+                .map(PathBuf::as_path)
+                .filter(|folder| folder.starts_with(root) && *folder != root),
+        )
         .collect();
     let mut emptied: Vec<PathBuf> = Vec::new();
     let mut known = HashMap::new();

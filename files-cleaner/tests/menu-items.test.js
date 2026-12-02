@@ -38,7 +38,7 @@ test("the menu bar enables only what the screen offers, runs it by id, and leave
   const items = {
     newScan: () => ran.push("newScan"),
     trash: () => ran.push("trash"),
-    trashNow: null,
+    rename: null,
     selectAll: () => ran.push("selectAll"),
     moveTo: [{ label: "Photos", action: () => ran.push("photos") }],
   };
@@ -46,7 +46,7 @@ test("the menu bar enables only what the screen offers, runs it by id, and leave
   assert.deepEqual(bar.state, { enabled: ["newScan", "selectAll", "trash"], recent: [], moveTo: ["Photos"], mergeInto: [] });
   bar.run("moveTo:0");
   bar.run("trash");
-  bar.run("trashNow");
+  bar.run("rename");
 
   // ⌘⌫ deletes text in a field, so Trash isn't offered.
   const typing = menuBar(items, { typing: true, selectText: () => ran.push("selectText") });

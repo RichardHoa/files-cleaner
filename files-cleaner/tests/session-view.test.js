@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PAGE_SIZE, paging, selectedFile, visibleFiles } from "../src/shared/format.js";
-import { actionFor, groupByState, paneSentence, sessionHeading, sessionLead, whereNow } from "../src/screens/session/session.js";
+import { actionFor, groupByState, paneSentence, reasonLine, sessionHeading, sessionLead, whereNow } from "../src/screens/session/session.js";
 
 function op(path, state = "done", { size = 0, note = null } = {}) {
   const relativePath = path.split("/");
@@ -13,21 +13,21 @@ test("each state goes into its group, in a fixed order, and empty groups are lef
   const groups = groupByState(ops).map((g) => [g.group, g.operations.map((o) => o.state)]);
   assert.deepEqual(groups, [
     ["trashed", ["done"]],
-    ["putBack", ["undone"]],
+    ["undone", ["undone"]],
     ["attention", ["started", "failed", "skipped", "unrecoverable"]],
   ]);
   assert.deepEqual(
     groupByState([op("a.txt", "undone")]).map((g) => g.group),
-    ["putBack"],
+    ["undone"],
   );
   assert.deepEqual(groupByState([]), []);
 });
 
 const many = (n, state, prefix = state) => Array.from({ length: n }, (_, i) => op(`${prefix}/${i}.txt`, state));
 
-test("the heading says what moved, and keeps up as files are put back", () => {
+test("the heading says what moved, and keeps up as files are undone", () => {
   assert.equal(sessionHeading([...many(3, "done"), op("x.txt", "skipped")], "completed"), "3 trashed");
-  assert.equal(sessionHeading([...many(2, "done"), ...many(1, "undone")], "partlyUndone"), "1 of 3 files put back");
+  assert.equal(sessionHeading([...many(2, "done"), ...many(1, "undone")], "partlyUndone"), "1 of 3 files undone");
   assert.equal(sessionHeading(many(3, "undone"), "undone"), "All 3 files are back");
 });
 
@@ -42,18 +42,18 @@ test("one file is singular", () => {
   assert.equal(sessionHeading([op("a.txt", "started")], "crashed"), "Stopped after 0 of 1 file");
 });
 
-test("the pane says where a moved file is, and where a put-back one is", () => {
+test("the pane says where a moved file is, and where an undone one is", () => {
   assert.equal(paneSentence(op("Zoom/a.mp4"), "Downloads", "/"), "In the Trash.");
   assert.equal(paneSentence(op("Zoom/a.mp4"), "Downloads", "\\"), "In the Recycle Bin.");
   assert.equal(paneSentence(op("Zoom/a.mp4", "undone"), "Downloads"), "Back in Zoom/.");
   assert.equal(paneSentence(op("a.mp4", "undone"), "Downloads"), "Back in Downloads/.");
 });
 
-test("the pane adds why the last Put back or Move again didn't happen", () => {
+test("the pane adds why the last Undo or Move again didn't happen", () => {
   const note = "Zoom/a.mp4 already exists";
   assert.equal(
     paneSentence(op("Zoom/a.mp4", "done", { note }), "Downloads", "/"),
-    "In the Trash. Not put back: Zoom/a.mp4 already exists",
+    "In the Trash. Not undone: Zoom/a.mp4 already exists",
   );
   assert.equal(paneSentence(op("Zoom/a.mp4", "undone", { note }), "Downloads"), "Back in Zoom/. Not moved again: Zoom/a.mp4 already exists");
 });
@@ -102,7 +102,7 @@ test("an older Session's Trash is named by the folder it went to, not the System
   assert.equal(sessionHeading([old], "completed"), "1 moved");
 });
 
-test("the lead says files can be put back until the System Trash is emptied, if any went there", () => {
+test("the lead says files can be undone until the System Trash is emptied, if any went there", () => {
   assert.equal(sessionLead([op("a.txt")], "/"), "Undo anytime until the Trash is emptied");
   assert.equal(sessionLead([movedOp("move", "a.pptx", "/r/a.pptx")], "/"), "Undo anytime");
 });
@@ -137,4 +137,10 @@ test("under Needs attention, skipped and failed files can be tried again and sho
   }
   assert.equal(actionFor(attention("started")), null);
   assert.equal(whereNow(attention("started")), "/d/a.pdf");
+});
+
+test("the pane says why a duplicate was trashed, and nothing for a Session from before Reasons", () => {
+  const kept = { type: "duplicate", kept: ["Documents", "Taxes", "2024.pdf"] };
+  assert.equal(reasonLine({ ...op("a.pdf"), reason: kept }), "Duplicate: the kept copy is in Documents/Taxes/2024.pdf");
+  assert.equal(reasonLine(op("a.pdf")), null);
 });

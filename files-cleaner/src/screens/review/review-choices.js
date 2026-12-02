@@ -1,8 +1,10 @@
 // Pure rules on the user's choices, with no DOM, so they can be tested. A file marked Trash stays
 // where it's listed, so moving never silently untrashes it.
-import { count, splitPath } from "../../shared/format.js";
+import { count, plural, splitPath } from "../../shared/format.js";
 
 const LEFT_NAME = "Left where they are";
+
+export const copiesText = (n) => `${count(n)} ${n === 1 ? "copy" : "copies"}`;
 
 export class LeftFiles extends Set {
   trashed = new Set();
@@ -168,21 +170,19 @@ function fileFate(choice, path, separator) {
   return "move";
 }
 
-export function totals(choices, left, separator, duplicates = []) {
-  const sum = { moved: 0, trashed: left.trashed.size + trashedCopiesIn(duplicates) };
+/** The Suggested Folders' part of the Plan: files not marked Trash are moved, those marked are trashed. */
+export function folderApproval(choices, separator) {
+  let moved = 0;
+  let trashed = 0;
+  let into = 0;
   for (const choice of choices) {
-    for (const path of choice.files.keys()) {
-      const fate = fileFate(choice, path, separator);
-      if (fate === "move") sum.moved += 1;
-      if (fate === "trash") sum.trashed += 1;
-    }
+    const fates = [...choice.files.keys()].map((path) => fileFate(choice, path, separator));
+    moved += fates.filter((fate) => fate === "move").length;
+    trashed += fates.filter((fate) => fate === "trash").length;
+    if (fates.includes("move")) into += 1;
   }
-  return sum;
-}
-
-export function describeChange({ moved, trashed }, emptied = 0) {
-  const parts = [...(moved > 0 ? [`Move ${count(moved)}`] : []), ...(trashed + emptied > 0 ? [`Trash ${count(trashed + emptied)}`] : [])];
-  return parts.length > 0 ? parts.join(", ") : "Nothing to apply";
+  const label = moved > 0 ? `Move ${plural(moved, "file")} into ${plural(into, "folder")}` : trashed > 0 ? `Trash ${plural(trashed, "file")}` : "No files to move";
+  return { folders: planChoices(choices), label, count: moved + trashed, blocked: choices.some(nameMissing) };
 }
 
 export function folderTally(choice) {

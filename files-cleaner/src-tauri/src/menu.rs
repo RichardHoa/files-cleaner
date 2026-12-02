@@ -8,11 +8,10 @@ use tauri::{AppHandle, Emitter, Manager, Window};
 const CONTEXT_PREFIX: &str = "context:";
 
 /// Ids must match `MENU_BAR_ITEMS` in menu-items.js.
-const ITEMS: [(&str, &str); 10] = [
+const ITEMS: [(&str, &str); 9] = [
     ("newScan", "New Scan…"),
     ("selectAll", "Select All"),
     ("trash", "Trash"),
-    ("trashNow", "Trash Now"),
     ("rename", "Rename"),
     ("review", "Review"),
     ("rules", "Rules"),
@@ -28,11 +27,6 @@ fn accelerator(name: &str) -> Option<&'static str> {
         "newScan" => Some("CmdOrCtrl+N"),
         "selectAll" => Some("CmdOrCtrl+A"),
         "trash" => Some(if mac { "Cmd+Backspace" } else { "Ctrl+Delete" }),
-        "trashNow" => Some(if mac {
-            "Shift+Cmd+Backspace"
-        } else {
-            "Ctrl+Shift+Delete"
-        }),
         "rename" => Some("Enter"),
         "settings" => Some("CmdOrCtrl+Comma"),
         _ => None,
@@ -109,7 +103,6 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
             item("selectAll"),
             &separator()?,
             item("trash"),
-            item("trashNow"),
             item("rename"),
             &merge_into,
             &move_to,

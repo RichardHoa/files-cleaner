@@ -70,6 +70,7 @@
   --on-accent: #ffffff;
   --selected: color-mix(in srgb, var(--accent) 14%, transparent);
   --error: #c4162a;
+  --on-error: #ffffff;
   --warning: #9a5600;
   /* macOS's caution yellow, with dark ink for contrast. */
   --warning-fill: #ffcc00;
@@ -99,6 +100,7 @@
     --accent: #3b8cf5;
     --on-accent: #111113;
     --error: #ff6b6b;
+    --on-error: #111113;
     --warning: #ffb340;
     --warning-fill: #ffd60a;
     --on-warning: #2a2000;

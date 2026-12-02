@@ -14,7 +14,7 @@ use serde::Serialize;
 use crate::clash;
 use crate::journal::{lock_sessions, Journal, Journals, OutcomeKind, Phase, Record, SessionError};
 use crate::os_trash::{OsTrash, TRASH_PLACE};
-use crate::planner::{Operation, OperationKind, Plan, SourceState};
+use crate::planner::{Operation, OperationKind, Plan, Reason, SourceState};
 use crate::protection::is_os_metadata_file;
 use crate::scanner::{exists, millis, total_size};
 use crate::session_journal::{
@@ -209,6 +209,7 @@ pub fn run_with_progress(
                 &op.source,
                 op.destination_path.as_deref(),
                 op.planned,
+                Some(op.reason.clone()),
             )
         });
 
@@ -288,6 +289,7 @@ fn to_run(
     source: &Path,
     destination: Option<&Path>,
     planned: SourceState,
+    reason: Option<Reason>,
 ) -> JournaledOperation {
     JournaledOperation {
         id: id.to_string(),
@@ -301,6 +303,7 @@ fn to_run(
         },
         in_system_trash: false,
         planned,
+        reason,
         state: OperationState::Started,
         note: None,
         interrupted: None,
@@ -682,6 +685,7 @@ pub fn retry_with_progress(
             &op.source,
             op.destination.as_deref(),
             op.planned,
+            op.reason.clone(),
         )
     });
     let mut summary = Summary::new(session.header.id.clone());

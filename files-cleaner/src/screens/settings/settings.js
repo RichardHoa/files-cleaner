@@ -1,13 +1,16 @@
 // The only way settings change: the config file is never edited by hand. Headings use plain words;
 // the code keeps the glossary's terms.
 import {
+  askToConfirm,
   changeSetting,
   clearGroupingCards,
   deleteAllSessions,
   describeError,
   downloadDescribingModel,
+  forgetAllFiles,
   listSessions,
   loadConfig,
+  onRunningChange,
   openWebPage,
   pathSeparator,
   pauseDescribingModel,
@@ -16,6 +19,7 @@ import {
   removeGroupingModels,
   resetSettings,
   revealInFileManager,
+  somethingRunning,
   useDescribingModel,
 } from "../../shared/api.js";
 import { el, progressBar, showStatus } from "../../shared/dom.js";
@@ -33,17 +37,17 @@ const COPY_RULES = [
 ];
 
 export function render(root, nav) {
-  const home = el("button", { type: "button" }, "Home");
-  home.addEventListener("click", () => nav.home());
+  const back = el("button", { type: "button" }, "Back");
+  back.addEventListener("click", () => nav.home());
   const configSections = el("div");
 
   root.append(
-    el("div", { className: "actions" }, home),
+    el("div", { className: "actions" }, back),
     el("h1", {}, "Settings"),
     configSections,
     readAgainSection(),
     modelsSection(),
-    sessionsSection(),
+    sessionsSection(nav),
     helpSection(),
     iconCredit(),
   );
@@ -504,8 +508,8 @@ function modelList(models, error) {
   );
 }
 
-/** Asks first, as past Sessions can't be undone afterwards. */
-function sessionsSection() {
+/** Both ask first, as past Sessions can't be undone afterwards. */
+function sessionsSection(nav) {
   const actions = el("div", { className: "actions" });
   const status = el("p", { className: "status" });
   const ask = el("button", { type: "button", disabled: true }, "Delete all Sessions…");
@@ -544,10 +548,39 @@ function sessionsSection() {
   });
   refresh();
 
+  const forget = el("button", { type: "button" }, "Forget all files…");
+  const forgetStatus = el("p", { className: "status" });
+  let forgetting = false;
+  // Not while anything runs, as it relies on what would be forgotten.
+  const drawForget = () => (forget.disabled = forgetting || somethingRunning());
+  drawForget();
+  const stopWatching = onRunningChange(() => {
+    if (forget.isConnected) drawForget();
+    else stopWatching();
+  });
+  forget.addEventListener("click", async () => {
+    if (!(await askToConfirm("Forget all files? Undo won't be possible after this.", "Forget"))) return;
+    forgetting = true;
+    drawForget();
+    try {
+      await forgetAllFiles();
+      showStatus(forgetStatus, "Done");
+      nav.forgotten();
+    } catch (error) {
+      showStatus(forgetStatus, describeError(error), true);
+    }
+    forgetting = false;
+    drawForget();
+    refresh();
+  });
+
   return section(
     "History",
     actions,
     status,
+    el("p", { className: "note" }, "Deletes everything the app knows about your files, including History. Undo won't be possible after this."),
+    el("div", { className: "actions" }, forget),
+    forgetStatus,
   );
 }
 

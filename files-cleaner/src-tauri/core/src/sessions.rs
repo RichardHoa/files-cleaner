@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::journal::{self, lock_sessions, Journals, SessionError};
-use crate::planner::{names_below, OperationKind};
+use crate::planner::{names_below, OperationKind, Reason};
 use crate::session_journal::{OperationState, SessionJournal};
 
 #[derive(Debug, Clone, Serialize)]
@@ -61,6 +61,8 @@ pub struct SessionOperation {
     pub relative_path: Vec<String>,
     pub size: u64,
     pub state: OperationState,
+    /// `None` for a Session recorded before Reasons were journaled.
+    pub reason: Option<Reason>,
     /// Not a Reason, which says why the Plan proposed it.
     pub note: Option<String>,
 }
@@ -171,6 +173,7 @@ pub fn session_details(
             relative_path: names_below(root, &op.source),
             size: op.planned.size,
             state: op.state,
+            reason: op.reason.clone(),
             note: op.note.clone(),
         })
         .collect();

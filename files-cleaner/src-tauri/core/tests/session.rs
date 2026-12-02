@@ -13,9 +13,10 @@ use common::{
     undo, undo_operations, undo_with_progress, write, FakeTrash,
 };
 use files_cleaner_core::{
-    self as core, delete_all_sessions, list_sessions, lock_sessions, scan, session_details,
-    FileChoice, FolderChoice, OperationKind, OperationState, OsTrash, Plan, RunPhase,
-    SessionDetails, SessionError, SessionInfo, SessionStatus, SuggestedFolderChoice,
+    self as core, delete_all_sessions, forget_all_files, list_sessions, lock_sessions,
+    recent_scan_roots, record_recent_scan_root, scan, session_details, FileChoice, FileRecords,
+    FolderChoice, OperationKind, OperationState, OsTrash, Plan, Reason, RunPhase, SessionDetails,
+    SessionError, SessionInfo, SessionStatus, SuggestedFolderChoice,
 };
 use tempfile::TempDir;
 
@@ -1638,4 +1639,57 @@ fn deleting_every_session_starts_a_journal_damaged_past_its_first_page_again() {
     let plan = plan_for(dir.path());
     run(&plan, &all_ids(&plan), journal.path()).unwrap();
     assert_eq!(all_sessions(journal.path()).len(), 1);
+}
+
+#[test]
+fn a_trashed_duplicate_names_its_kept_copy() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let summary = run(&plan, &[id_of(&plan, "a/copy.txt")], journal.path()).unwrap();
+
+    let details = session_details(summary.session_id.as_deref().unwrap(), journal.path()).unwrap();
+
+    assert_eq!(
+        details.operations[0].reason,
+        Some(Reason::Duplicate {
+            kept: Some(names("keep.txt"))
+        })
+    );
+}
+
+#[test]
+fn forgetting_all_files_leaves_no_sessions_cards_or_recent_scan_roots_and_keeps_the_config() {
+    let dir = messy_folder();
+    let data = journal_dir();
+    let journal = data.path().join("sessions");
+    let plan = plan_for(dir.path());
+    run(&plan, &all_ids(&plan), &journal).unwrap();
+    let recent = data.path().join("recent-scan-roots.json");
+    record_recent_scan_root(&recent, dir.path()).unwrap();
+    let reading_pace = write(data.path(), "reading-pace.json", r#"{"secondsPerFile":2}"#);
+    let config = write(data.path(), "config.json", r#"{"notifications":true}"#);
+    let cards_cleared = Cell::new(false);
+
+    forget_all_files(
+        &FileRecords {
+            journal_dir: &journal,
+            recent_scan_roots: &recent,
+            reading_pace: &reading_pace,
+        },
+        || {
+            cards_cleared.set(true);
+            Ok(())
+        },
+    )
+    .unwrap();
+
+    assert!(all_sessions(&journal).is_empty());
+    assert!(cards_cleared.get());
+    assert!(recent_scan_roots(&recent).is_empty());
+    assert!(!reading_pace.exists());
+    assert_eq!(
+        fs::read_to_string(config).unwrap(),
+        r#"{"notifications":true}"#
+    );
 }

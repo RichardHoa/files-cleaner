@@ -23,7 +23,7 @@ const ACTION_NAMES = {
   run: { name: "The Run", since: "since the scan" },
   retry: { name: "Trying again", since: "since the scan" },
   undo: { name: "Undo", since: "since it was trashed" },
-  redo: { name: "Redo", since: "since it was put back" },
+  redo: { name: "Redo", since: "since it was undone" },
 };
 
 /** The gravest first. `noteKind` tells the System Trash cases apart. */
@@ -81,52 +81,48 @@ export function warningBlock(text, onShow = null) {
 
 /** `of` names the total, as in "2,040 copies". */
 export function describeRunProgress({ finished, total, phase }, { verb, of }, left = "") {
-  const done = phase === "puttingBack" ? `Putting back ${count(finished)} of ${count(total)}` : `${verb} ${count(finished)} of ${of(total)}`;
+  const done = phase === "puttingBack" ? `Undoing ${count(finished)} of ${count(total)}` : `${verb} ${count(finished)} of ${of(total)}`;
   return `${done}${left ? ` · ${left}` : ""}`;
 }
 
-/** For a Cancel that came before its Run started: `cancelRun` can't reach it, so nothing was done. */
+/** For a Stop that came before its Run started: `cancelRun` can't reach it, so nothing was done. */
 export const NOT_STARTED = Object.freeze({ cancelled: true, sessionId: null, done: [], skipped: [], failed: [], unrecoverable: [] });
 
 /**
- * The Cancel of a Run started on the Review screen, drawn on `button` while the Run lasts.
+ * The Stop of a Run started on the Review screen, drawn on its blue button while the Run lasts.
  * No confirm and no shortcut: it only undoes, so a slip costs nothing.
  */
-export function runCancel(title) {
+export function runStop() {
   let run = null;
-  const draw = () => {
-    run.button.replaceChildren(el("span", {}, run.asked ? "Cancelling…" : "Cancel"));
-    run.button.disabled = run.asked;
-    run.button.title = run.asked ? "" : title;
-  };
   return {
-    draw,
-    shownOn: (button) => run?.button === button,
     /** A Run not yet started must check this itself, as `cancelRun` can't reach it. */
     get asked() {
       return run?.asked ?? false;
     },
-    start(button) {
-      run = { button, asked: false };
-      draw();
+    draw(button) {
+      button.replaceChildren(el("span", {}, run.asked ? "Stopping…" : "Stop and undo"));
+      button.classList.replace("primary", "stop");
+      button.disabled = run.asked;
+      button.title = run.asked ? "" : "Every file goes back where it was";
     },
-    async cancel() {
-      const cancelled = run;
-      cancelled.asked = true;
-      draw();
+    start() {
+      run = { asked: false };
+    },
+    /** `redraw` shows the button's new state. */
+    async stop(redraw) {
+      const stopped = run;
+      stopped.asked = true;
+      redraw();
       try {
         await cancelRun();
       } catch {
-        if (run !== cancelled) return;
-        cancelled.asked = false;
-        draw();
+        if (run !== stopped) return;
+        stopped.asked = false;
+        redraw();
       }
     },
-    /** True if Cancel was clicked: when the Run's `Summary` isn't `cancelled`, it came too late. */
     finish() {
-      const asked = run.asked;
       run = null;
-      return asked;
     },
   };
 }
@@ -135,9 +131,9 @@ export function runCancel(title) {
 export const notPutBack = (summary) => [...summary.skipped, ...summary.failed, ...summary.unrecoverable].filter((outcome) => outcome.kind !== "createFolder");
 
 /** `every` names them all, as in "every copy". */
-export function showCancelled(node, notBack, { every, of }) {
-  if (notBack.length === 0) showStatus(node, `Cancelled · ${every} is back`);
-  else showWarning(node, `Cancelled, but ${of(notBack.length)} couldn't be put back. See History.`);
+export function showStopped(node, notBack, { every, of }) {
+  if (notBack.length === 0) showStatus(node, `Stopped · ${every} is back`);
+  else showWarning(node, `Stopped, but ${of(notBack.length)} couldn't be undone. See History.`);
 }
 
 /**
@@ -149,7 +145,7 @@ export function showRunProgress(node, words) {
   let samples = [];
   let phase = "running";
   return (progress) => {
-    // The put-back has its own pace.
+    // The Undo after a Stop has its own pace.
     if (progress.phase !== phase) {
       phase = progress.phase;
       startedAt = Date.now();
@@ -174,7 +170,7 @@ export function showRunProgress(node, words) {
 
 export function undoSections(summary, separator) {
   const sections = [...outcomeSection("Unrecoverable", summary.unrecoverable), ...outcomeSection("Skipped by Undo", summary.skipped)];
-  const warning = describeWarning(summary, { action: "undo", done: "put back", separator });
+  const warning = describeWarning(summary, { action: "undo", done: "undone", separator });
   return [
     warning ? warningBlock(warning, () => sections[0]?.scrollIntoView({ behavior: "smooth", block: "start" })) : "",
     el("p", { className: "lead" }, `Undo: ${describeSummary(summary, "restored")}`),

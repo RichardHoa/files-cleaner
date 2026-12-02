@@ -19,6 +19,28 @@ export const resetSettings = () => invoke("reset_settings");
 
 export const scanRootWarning = (scanRoot) => invoke("scan_root_warning", { scanRoot });
 
+// Scans, readings and Sessions under way, so nothing they rely on is forgotten meanwhile.
+let running = 0;
+const runningListeners = new Set();
+
+function tracked(promise) {
+  const changed = () => runningListeners.forEach((listener) => listener());
+  running += 1;
+  changed();
+  return promise.finally(() => {
+    running -= 1;
+    changed();
+  });
+}
+
+export const somethingRunning = () => running > 0;
+
+/** Returns a function that stops listening. */
+export function onRunningChange(listener) {
+  runningListeners.add(listener);
+  return () => runningListeners.delete(listener);
+}
+
 // Lets a Cancel reach a scan that hasn't started yet. Starts from the time, so a reloaded page
 // never reuses a cancelled scan's ID.
 let scanId = Date.now();
@@ -27,7 +49,7 @@ export function scan(scanRoot, onProgress) {
   scanId += 1;
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return invoke("scan", { scanRoot, scanId, onProgress: channel });
+  return tracked(invoke("scan", { scanRoot, scanId, onProgress: channel }));
 }
 
 /** Also stops the search for duplicates after it. */
@@ -37,7 +59,7 @@ export const cancelScan = () => invoke("cancel_scan", { scanId });
 export function findDuplicates(onProgress) {
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return invoke("find_duplicates", { onProgress: channel });
+  return tracked(invoke("find_duplicates", { onProgress: channel }));
 }
 
 // These resolve to a `Summary`, whose `sessionId` is null after a Run that did nothing.
@@ -50,7 +72,7 @@ export function runPlan(approved, onProgress) {
   runId += 1;
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return invoke("run_plan", { approved, runId, onProgress: channel });
+  return tracked(invoke("run_plan", { approved, runId, onProgress: channel }));
 }
 
 /** False once the Run has finished: too late to put anything back. */
@@ -60,19 +82,19 @@ export const cancelRun = () => invoke("cancel_run", { runId });
 export function undo(sessionId, operationIds, onProgress) {
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return invoke("undo", { sessionId, operationIds, onProgress: channel });
+  return tracked(invoke("undo", { sessionId, operationIds, onProgress: channel }));
 }
 
 export function redoOperations(sessionId, operationIds, onProgress) {
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return invoke("redo_operations", { sessionId, operationIds, onProgress: channel });
+  return tracked(invoke("redo_operations", { sessionId, operationIds, onProgress: channel }));
 }
 
 export function retryOperations(sessionId, operationIds, onProgress) {
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return invoke("retry_operations", { sessionId, operationIds, onProgress: channel });
+  return tracked(invoke("retry_operations", { sessionId, operationIds, onProgress: channel }));
 }
 
 export const sessionDetails = (sessionId) => invoke("session_details", { sessionId });
@@ -81,6 +103,9 @@ export const listSessions = (offset, limit) => invoke("list_sessions", { offset,
 
 /** Changes no file of the user's. Refused during a Run, Undo or Redo. */
 export const deleteAllSessions = () => invoke("delete_all_sessions");
+
+/** Sessions, cards, Recent Scan Roots and the reading pace; the settings stay. Refused like `deleteAllSessions`. */
+export const forgetAllFiles = () => invoke("forget_all_files");
 
 export const recentScanRoots = () => invoke("recent_scan_roots");
 
@@ -124,17 +149,14 @@ export const ruleOverlaps = (rules) => invoke("rule_overlaps", { rules });
 export function analyseLooseFiles(onProgress, { read = true } = {}) {
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return invoke("analyse_loose_files", { read, onProgress: channel });
+  return tracked(invoke("analyse_loose_files", { read, onProgress: channel }));
 }
 
 /** 0 without the Grouping Models. Rejects once `cancelAnalysis` stops it. */
-export const filesToRead = () => invoke("files_to_read");
+export const filesToRead = () => tracked(invoke("files_to_read"));
 
 /** The files read so far aren't read again next time. */
 export const cancelAnalysis = () => invoke("cancel_analysis");
-
-/** Unlike cancelling, the files read so far are still grouped. */
-export const stopReading = () => invoke("stop_reading");
 
 export const clearGroupingCards = () => invoke("clear_grouping_cards");
 
@@ -158,10 +180,10 @@ export async function notifyInBackground(title) {
  * Rejects if a name can't be a folder name. A Trash has no destination: only the OS knows where
  * it lands.
  */
-export const buildReviewPlan = (duplicates, folders) => invoke("build_review_plan", { duplicates, folders, keep: true });
+export const buildReviewPlan = (duplicates, folders) => invoke("build_review_plan", { duplicates, folders });
 
-/** Only to look at: `runPlan` still runs the Plan built before. */
-export const previewReviewPlan = (duplicates, folders) => invoke("build_review_plan", { duplicates, folders, keep: false });
+/** Only those still empty are planned. */
+export const buildEmptiedFoldersPlan = (folders) => invoke("build_emptied_folders_plan", { folders });
 
 export const pickFolder = (title = "Pick a folder to clean") => dialog.open({ directory: true, multiple: false, title });
 

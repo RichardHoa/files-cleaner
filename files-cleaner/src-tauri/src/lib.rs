@@ -418,6 +418,18 @@ fn delete_all_sessions(app: AppHandle) -> Result<usize, CommandError> {
     core::delete_all_sessions(&journal_dir(&app)?).map_err(CommandError::new)
 }
 
+/// The config, Rules, onboarding and Grouping Models stay.
+#[tauri::command]
+fn forget_all_files(app: AppHandle) -> Result<(), CommandError> {
+    let cards = app_data_path(&app, CARDS_FOLDER_NAME)?;
+    let records = core::FileRecords {
+        journal_dir: &journal_dir(&app)?,
+        recent_scan_roots: &recent_store(&app)?,
+        reading_pace: &app_data_path(&app, READING_PACE_FILE_NAME)?,
+    };
+    core::forget_all_files(&records, || clear_cards(cards)).map_err(CommandError::new)
+}
+
 fn recent_store(app: &AppHandle) -> Result<PathBuf, CommandError> {
     app_data_path(app, RECENT_FILE_NAME)
 }
@@ -649,33 +661,23 @@ fn cancel_analysis(analysing: State<'_, Analysing>) {
         .store(true, Ordering::Relaxed);
 }
 
-/// Unlike cancelling, the files read so far are still grouped.
-#[tauri::command]
-fn stop_reading(analysing: State<'_, Analysing>) {
-    analysing
-        .stop
-        .lock()
-        .unwrap()
-        .store(true, Ordering::Relaxed);
-}
-
 /// Traces of earlier analyses go too.
 #[tauri::command]
 fn clear_grouping_cards(app: AppHandle) -> Result<(), CommandError> {
-    grouping::clear_trace();
-    CardStore::open(app_data_path(&app, CARDS_FOLDER_NAME)?)
-        .clear()
-        .map_err(CommandError::new)
+    clear_cards(app_data_path(&app, CARDS_FOLDER_NAME)?).map_err(CommandError::new)
 }
 
-/// A Plan built only to look at isn't kept, so it never takes the place of the
-/// one about to run.
+fn clear_cards(folder: PathBuf) -> std::io::Result<()> {
+    grouping::clear_trace();
+    CardStore::open(folder).clear()
+}
+
+/// Kept for `run_plan`: each pane's approval is built just before it runs.
 #[tauri::command]
 async fn build_review_plan(
     latest: State<'_, Latest>,
     duplicates: Vec<DuplicateChoice>,
     folders: Vec<SuggestedFolderChoice>,
-    keep: bool,
 ) -> Result<Plan, CommandError> {
     let scan = latest_scan(&latest)?;
     let planned = Arc::clone(&scan);
@@ -683,20 +685,42 @@ async fn build_review_plan(
     let plan =
         blocking(move || core::build_review_plan(&planned, &SystemTrash, &duplicates, &folders))
             .await?;
-    if !keep {
-        return Ok(plan);
-    }
-    // Kept only if no newer scan came in while planning.
+    keep_plan(&latest, &scan, &plan);
+    Ok(plan)
+}
+
+/// Kept for `run_plan`, like a review Plan.
+#[tauri::command]
+async fn build_emptied_folders_plan(
+    latest: State<'_, Latest>,
+    folders: Vec<PathBuf>,
+) -> Result<Plan, CommandError> {
+    let scan = latest_scan(&latest)?;
+    let planned = Arc::clone(&scan);
+    // Whether each is still empty reads the disk.
+    let plan = blocking(move || {
+        Ok::<_, std::convert::Infallible>(core::build_emptied_folders_plan(
+            &planned,
+            &SystemTrash,
+            &folders,
+        ))
+    })
+    .await?;
+    keep_plan(&latest, &scan, &plan);
+    Ok(plan)
+}
+
+/// Kept only if no newer scan came in while planning.
+fn keep_plan(latest: &Latest, scan: &Arc<ScanResult>, plan: &Plan) {
     if let Some(scanned) = latest
         .0
         .lock()
         .unwrap()
         .as_mut()
-        .filter(|s| Arc::ptr_eq(&s.scan, &scan))
+        .filter(|s| Arc::ptr_eq(&s.scan, scan))
     {
         scanned.plan = Some(plan.clone());
     }
-    Ok(plan)
 }
 
 /// Only a file of the latest scan, so the UI can't open just any path.
@@ -906,6 +930,7 @@ pub fn run() {
             session_details,
             list_sessions,
             delete_all_sessions,
+            forget_all_files,
             recent_scan_roots,
             remove_recent_scan_root,
             grouping_models_status,
@@ -923,11 +948,11 @@ pub fn run() {
             analyse_loose_files,
             files_to_read,
             cancel_analysis,
-            stop_reading,
             clear_grouping_cards,
             reading_pace,
             save_reading_pace,
             build_review_plan,
+            build_emptied_folders_plan,
             open_file,
             open_session_file,
             on_another_disk,

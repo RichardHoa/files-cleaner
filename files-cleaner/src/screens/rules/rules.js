@@ -26,7 +26,7 @@ const GROUP_BY = [
 ];
 
 export function render(root, nav, from = "home") {
-  const back = el("button", { type: "button" }, from === "settings" ? "Settings" : "Home");
+  const back = el("button", { type: "button" }, "Back");
   back.addEventListener("click", () => (from === "settings" ? nav.settings() : nav.home()));
   const body = el("div");
   root.append(el("div", { className: "actions" }, back), el("h1", {}, "Rules"), body);

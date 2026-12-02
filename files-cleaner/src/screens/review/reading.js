@@ -13,7 +13,6 @@ import {
   readingPace,
   ruleFolders,
   saveReadingPace,
-  stopReading,
 } from "../../shared/api.js";
 import { el, progressBar, showStatus } from "../../shared/dom.js";
 import { count, plural } from "../../shared/format.js";
@@ -99,25 +98,25 @@ function waitNote() {
 }
 
 export function reading(ctx) {
-  const { nav, state, view } = ctx;
+  const { state, view } = ctx;
   const footer = el("div");
   let waiting = [el("h2", {}, "Suggested Folders"), el("p", { className: "pane-note muted" }, foldersNote(ctx.rootName)), el("p", { className: "status" }, "Reading the files…")];
-  // Cancel waits for the reading to stop before going Home; Stop groups what was read.
-  let analysing = false;
-  let cancelled = false;
-  let stopped = false;
+  // Stop reading throws away what was read: the files are then sorted as if never read.
+  let reading = false;
+  let stopping = false;
 
-  /** Waits for the reading to stop, so it isn't still running when the user moves on. */
-  function cancel() {
-    if (!analysing) {
-      nav.home();
-      return false;
-    }
-    cancelled = true;
-    // Said under the header's button, beside Cancel.
-    const { status } = ctx.sessions;
-    showStatus(status, "Stopping…");
-    cancelAnalysis().catch((error) => showStatus(status, describeError(error), true));
+  function stop() {
+    stopping = true;
+    ctx.redraw.header();
+    cancelAnalysis().catch((error) => showStatus(ctx.sessions.status, describeError(error), true));
+  }
+
+  /** True if the reading was stopped, which then sorts the files without it. */
+  function stopped() {
+    if (!stopping) return false;
+    stopping = false;
+    ctx.sidebar.showProgress("");
+    groupWithoutReading();
     return true;
   }
 
@@ -133,45 +132,41 @@ export function reading(ctx) {
     const progress = el("p", { className: "status" }, "Reading the files…");
     const bar = progressBar();
     const estimate = estimateLine();
-    const stop = el("button", { type: "button", className: "small" }, "Stop reading");
-    stop.addEventListener("click", () => {
-      stopped = true;
-      stop.disabled = true;
-      showStatus(progress, "Stopping after this file…");
-      stopReading().catch((error) => showStatus(progress, describeError(error), true));
-    });
-    waitFor("reading", [progress, bar.node, estimate.node, el("p", {}, stop), ...waitNote()]);
-    analysing = true;
+    reading = true;
+    waitFor("reading", [progress, bar.node, estimate.node, ...waitNote()]);
     try {
       // Not shown, the Rules' folders come with the rest.
       const ruled = await ruleFolders().catch(() => null);
-      if (ruled?.folders.length > 0 && !cancelled) {
+      if (ruled?.folders.length > 0 && !stopping) {
         state.showRuled(ruled);
         showFolders(state.choices);
       }
+      // A Stop sent before the reading began can't reach it, so it is sent again once it has.
+      let stopResent = false;
       const analysis = await analyseLooseFiles((update) => {
-        if (cancelled || stopped) return;
-        // Every file is read by the last pass: stopping then would only skip it.
-        if (update.phase === "placing") stop.hidden = true;
+        if (stopping && !stopResent) {
+          stopResent = true;
+          cancelAnalysis().catch(() => {});
+        }
+        if (stopping) return;
         showStatus(progress, describeAnalysisProgress(update));
         // Nothing is read while the models load, so there is nothing to measure.
         bar.set(update.finished, update.phase === "loading" ? 0 : update.total);
         estimate.update(update);
         ctx.sidebar.showProgress(update.phase === "reading" && update.total > 0 ? `${Math.floor((100 * update.finished) / update.total)}%` : "");
       });
-      if (cancelled) return nav.home();
-      // A stopped run says nothing of this computer's pace, and the user is there to see it end.
-      if (!stopped) {
-        estimate.save();
-        notifyInBackground(`Folders are ready for ${ctx.rootName}`).catch(() => {});
-      }
+      reading = false;
+      // It may have finished before the Stop reached it.
+      if (stopped()) return;
+      estimate.save();
+      notifyInBackground(`Folders are ready for ${ctx.rootName}`).catch(() => {});
       ready(analysis);
     } catch (error) {
-      if (cancelled) return nav.home();
-      if (!stopped) notifyInBackground(`Couldn't finish reading ${ctx.rootName}`).catch(() => {});
+      reading = false;
+      if (stopped()) return;
+      notifyInBackground(`Couldn't finish reading ${ctx.rootName}`).catch(() => {});
       waitFor("failed", [warningBlock(describeError(error))]);
     } finally {
-      analysing = false;
       estimate.stop();
     }
   }
@@ -190,22 +185,22 @@ export function reading(ctx) {
 
   /** Over 10 minutes of reading should be the user's own decision. */
   async function readOrAsk() {
+    reading = true;
     waitFor("reading", [el("p", { className: "status" }, "Checking which files were read before…")]);
-    analysing = true;
     let toRead;
     let average;
-    // Both while `analysing`, so a Cancel meanwhile doesn't leave the reading to start.
+    // Both while `reading`, so a Stop meanwhile doesn't leave the reading to start.
     try {
       toRead = await filesToRead();
       // No history to go by: the first guess.
       average = await readingPace().catch(() => null);
     } catch (error) {
-      if (cancelled) return nav.home();
+      reading = false;
+      if (stopped()) return;
       return waitFor("failed", [warningBlock(describeError(error))]);
-    } finally {
-      analysing = false;
     }
-    if (cancelled) return nav.home();
+    reading = false;
+    if (stopped()) return;
     if (!readingNeedsAsking({ average, toRead })) return analyse();
     const read = el("button", { type: "button", className: "primary" }, "Read");
     const skip = el("button", { type: "button" }, "Don't read");
@@ -217,10 +212,8 @@ export function reading(ctx) {
 
   async function groupWithoutReading() {
     waitFor("reading", [el("p", { className: "status" }, "Sorting the files…")]);
-    analysing = true;
     try {
       const analysis = await analyseLooseFiles(() => {}, { read: false });
-      if (cancelled) return nav.home();
       ready(analysis);
       const read = el("button", { type: "button", className: "small" }, "Read files");
       read.addEventListener("click", () => {
@@ -229,10 +222,7 @@ export function reading(ctx) {
       });
       footer.replaceChildren(el("p", { className: "note" }, "Files not read. ", read));
     } catch (error) {
-      if (cancelled) return nav.home();
       waitFor("failed", [warningBlock(describeError(error))]);
-    } finally {
-      analysing = false;
     }
   }
 
@@ -253,7 +243,7 @@ export function reading(ctx) {
     }
   }
 
-  return { waiting: () => waiting, footer, start, cancel };
+  return { waiting: () => waiting, footer, start, stop, stoppable: () => reading, stopping: () => stopping };
 }
 
 // Seconds per file is a run's whole time over the files it read, so loading the models and the last

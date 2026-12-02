@@ -190,7 +190,7 @@ pub fn build_review_plan(
             }
         }
     }
-    Ok(finish(root, os_trash, operations, created))
+    Ok(finish(root, os_trash, operations, created, &[]))
 }
 
 fn existing_folder(parent: &Path, name: &str) -> Option<PathBuf> {

@@ -115,38 +115,71 @@ test("copies trashed on their own leave the Plan, and a group left with one copy
   assert.deepEqual(planChoices(state.choices, state.left), [{ name: "Docs", choice: { type: "createHere" }, files: [["/d/a.pdf", "inFolder"]] }]);
 });
 
-test("a Suggested Folder trashed now trashes exactly its listed files, then leaves the Plan while the others stay", () => {
-  const state = twoFolders();
-  const [ielts] = state.choices;
+test("each pane's approval holds exactly its own Operations, with the button's label", () => {
+  const paths = ["/d/a.pdf", "/d/b.pdf", "/d/c.pdf", "/d/d.pdf", "/d/e.pdf", "/d/x/z.pdf", "/d/y/z.pdf"];
+  const group = { size: 2048, copies: ["/d/x/z.pdf", "/d/y/z.pdf"].map((path) => ({ path, modified: 0 })) };
+  const state = new ReviewState({ root: "/d", entries: paths.map((path) => ({ path, size: 1, modified: 0 })) }, [group]);
+  state.ready({
+    folders: [
+      { name: "IELTS", files: ["/d/a.pdf", "/d/b.pdf"], existing: null, basis: "topic" },
+      { name: "Labs", files: ["/d/c.pdf"], existing: null, basis: "topic" },
+    ],
+    ungrouped: ["/d/d.pdf", "/d/e.pdf"],
+    summaries: {},
+    kinds: {},
+  });
+  state.setFile(state.choices[0], "/d/b.pdf", "trash");
+  state.trashLeft("/d/d.pdf", true);
+  state.setEmptied([{ id: "trashFolder:Old", source: "/d/Old", ticked: false, error: null }]);
+  state.tickEmptied("trashFolder:Old", true);
 
-  const { folders, trashed } = state.trashNow([ielts]);
-  assert.deepEqual(folders, [
-    {
-      name: "IELTS",
-      choice: { type: "trashAll" },
-      files: [
-        ["/d/a.pdf", "trash"],
-        ["/d/b.pdf", "trash"],
-      ],
-    },
-  ]);
-
-  trashed(["/d/a.pdf", "/d/b.pdf"]);
-  assert.deepEqual(planChoices(state.choices, state.left), [{ name: "Labs", choice: { type: "createHere" }, files: [["/d/c.pdf", "inFolder"]] }]);
+  assert.deepEqual(state.approval("duplicates"), {
+    duplicates: [{ kept: "/d/x/z.pdf", trash: ["/d/y/z.pdf"] }],
+    folders: [],
+    emptied: [],
+    blocked: false,
+    label: "Trash 1 copy (2.0 KB)",
+    count: 1,
+  });
+  assert.deepEqual(state.approval("folders"), {
+    duplicates: [],
+    folders: [
+      { name: "IELTS", choice: { type: "createHere" }, files: [["/d/a.pdf", "inFolder"], ["/d/b.pdf", "trash"]] },
+      { name: "Labs", choice: { type: "createHere" }, files: [["/d/c.pdf", "inFolder"]] },
+    ],
+    emptied: [],
+    blocked: false,
+    label: "Move 2 files into 2 folders",
+    count: 3,
+  });
+  assert.deepEqual(state.approval("left"), {
+    duplicates: [],
+    folders: [{ name: "Left where they are", choice: { type: "trashAll" }, files: [["/d/d.pdf", "inFolder"]] }],
+    emptied: [],
+    blocked: false,
+    label: "Trash 1 file",
+    count: 1,
+  });
+  assert.deepEqual(state.approval("emptied"), { duplicates: [], folders: [], emptied: ["/d/Old"], blocked: false, label: "Trash 1 empty folder", count: 1 });
 });
 
-test("a folder trashed now with a Duplicate Group's Filed Copy in it leaves that group another copy Kept", () => {
-  const paths = ["/d/a.pdf", "/d/x/a.pdf", "/d/y/a.pdf"];
-  const group = { size: 1, copies: paths.map((path) => ({ path, modified: 0 })) };
+test("once the folders are moved, they leave the Plan and the Duplicates pane shows the Filed Copy where it went", () => {
+  const paths = ["/d/a.pdf", "/d/x/a.pdf"];
+  const group = { size: 1, copies: paths.map((path) => ({ path, relativePath: path.split("/").slice(2), modified: 0 })) };
   const state = new ReviewState({ root: "/d", entries: paths.map((path) => ({ path, size: 1, modified: 0 })) }, [group]);
   state.ready({ folders: [{ name: "Docs", files: ["/d/a.pdf"], existing: null, basis: "topic" }], ungrouped: [], summaries: {}, kinds: {} });
-  const [docs] = state.choices;
 
-  state.trashNow([docs]).trashed(["/d/a.pdf"]);
+  state.settled([
+    { operationId: "createFolder:/d/Docs", kind: "createFolder", source: "/d/Docs", destination: "/d/Docs" },
+    { operationId: "move:a.pdf", kind: "move", source: "/d/a.pdf", destination: "/d/Docs/a.pdf" },
+  ]);
 
-  assert.deepEqual(planDuplicates(state.duplicates), [{ kept: "/d/x/a.pdf", trash: ["/d/y/a.pdf"] }]);
-  assert.deepEqual([...state.left], ["/d/x/a.pdf"]);
   assert.deepEqual(state.choices, []);
+  assert.deepEqual(planDuplicates(state.duplicates), [{ kept: "/d/Docs/a.pdf", trash: ["/d/x/a.pdf"] }]);
+  assert.deepEqual(state.duplicates[0].group.copies[0].relativePath, ["Docs", "a.pdf"]);
+
+  state.setCopy(state.duplicates[0], "/d/Docs/a.pdf", "trash");
+  assert.deepEqual(planDuplicates(state.duplicates), [{ kept: "/d/Docs/a.pdf", trash: ["/d/x/a.pdf"] }]);
 });
 
 test("files a cancelled Plan couldn't put back leave the Plan, so a later Run doesn't plan them again", () => {

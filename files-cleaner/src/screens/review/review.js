@@ -14,16 +14,17 @@ import { sessions } from "./sessions.js";
 import { sidebar } from "./sidebar.js";
 
 export async function render(root, appNav, result, duplicateGroups) {
-  // After Cancel or Run, going back would show a Plan that no longer applies.
+  // Once the whole Plan has run, going back would show a Plan that no longer applies. Back keeps
+  // it, so the View menu's Review can return to it.
   const nav = {
     ...appNav,
-    home: (...args) => (appNav.leaveReview(), appNav.home(...args)),
+    back: () => appNav.home(),
     session: (...args) => (appNav.leaveReview(), appNav.session(...args)),
   };
-  const state = new ReviewState(result, duplicateGroups);
+  const state = new ReviewState(result, duplicateGroups, pathSeparator);
   const view = {
-    // "duplicates", "folders" (until they're ready), "left", "picked" (several folders selected),
-    // or a Suggested Folder's choice.
+    // "duplicates", "folders" (until they're ready), "left", "emptied", "picked" (several folders
+    // selected), or a Suggested Folder's choice.
     current: state.duplicates.length > 0 ? "duplicates" : "folders",
     picked: new Set(),
     // Where a Shift-click selects from.
@@ -87,12 +88,7 @@ export async function render(root, appNav, result, duplicateGroups) {
   /** While a Session runs, nothing that changes the Plan or leaves the screen applies. */
   function menuItems() {
     if (view.running) return { newScan: null, recent: [], rules: null, history: null, settings: null };
-    const picked = state.choices.filter((choice) => view.picked.has(choice));
-    const trashPicked = picked.length > 0 ? () => ctx.sessions.trashFoldersNow(picked) : null;
-    const items = { ...ctx.selection.menuItems(), ...ctx.sidebar.menuItems() };
-    if (view.current === "picked") items.trash = trashPicked;
-    items.trashNow = view.current === "duplicates" ? ctx.duplicates.trashNow() : trashPicked;
-    return items;
+    return { ...ctx.selection.menuItems(), ...ctx.sidebar.menuItems() };
   }
 
   /** Redrawing drops the focus, so it is put back. */
@@ -109,6 +105,7 @@ export async function render(root, appNav, result, duplicateGroups) {
         duplicates: ctx.duplicates.panel,
         folders: ctx.reading.waiting,
         left: () => [toolbar, ...ctx.folders.leftPanel()],
+        emptied: ctx.folders.emptiedPanel,
         picked: () => [el("p", { className: "note" }, `${plural(view.picked.size, "folder")} selected`)],
       };
       ctx.pane.replaceChildren(...sections[view.current]());
@@ -122,7 +119,6 @@ export async function render(root, appNav, result, duplicateGroups) {
     ctx.redraw.sidebar();
     ctx.selection.draw();
     ctx.redraw.header();
-    ctx.sessions.refreshEmptied();
     refreshMenu();
   }
 

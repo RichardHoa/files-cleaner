@@ -13,7 +13,7 @@ use rusqlite::{params, Connection, ErrorCode, OptionalExtension, TransactionBeha
 use serde::{Deserialize, Serialize};
 
 use crate::database::{delete_database, is_damaged, open_database, Durability};
-use crate::planner::{OperationKind, SourceState};
+use crate::planner::{OperationKind, Reason, SourceState};
 use crate::scanner::millis;
 use crate::session_id;
 
@@ -65,6 +65,9 @@ pub enum Record {
         destination: Option<PathBuf>,
         /// Redo checks the item against it.
         planned: SourceState,
+        /// Older Journals don't say why.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<Reason>,
     },
     /// Before the item is touched, so a crash midway shows.
     #[serde(rename_all = "camelCase")]
@@ -388,7 +391,7 @@ fn old_journals(journal_dir: &Path) -> io::Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-fn remove_if_there(path: &Path) -> io::Result<bool> {
+pub(crate) fn remove_if_there(path: &Path) -> io::Result<bool> {
     match fs::remove_file(path) {
         Ok(()) => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),

@@ -103,8 +103,8 @@ function sessionRow(session, open, undone) {
   button.disabled = session.leftToUndo === 0;
   const message = el("p", { className: "status" });
   button.addEventListener("click", async () => {
-    const result = await busy(message, [button], "Putting back…", () =>
-      undo(session.id, null, showRunProgress(message, { verb: "Putting back", of: (n) => plural(n, "item") })),
+    const result = await busy(message, [button], "Undoing…", () =>
+      undo(session.id, null, showRunProgress(message, { verb: "Undoing", of: (n) => plural(n, "item") })),
     );
     if (result) undone(result);
   });

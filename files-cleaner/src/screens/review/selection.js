@@ -2,9 +2,10 @@
 // Trash.
 import { describeError, onAnotherDisk, openFile, pathSeparator, pickFolder } from "../../shared/api.js";
 import { el, fileMenuItems, icon, openEach, showStatus } from "../../shared/dom.js";
-import { count, plural, splitPath } from "../../shared/format.js";
+import { plural, splitPath } from "../../shared/format.js";
 import { updateSeen } from "../../shared/introduction.js";
 import { refreshMenu, selectionLine, showMenu, withShortcut } from "../../shared/menus.js";
+import { copiesText } from "./review-choices.js";
 
 export function selection(ctx) {
   const { state, view, pane } = ctx;
@@ -82,7 +83,7 @@ export function selection(ctx) {
     moveTo.hidden = copies() || none;
     moveTo.disabled = state.movable(paths) === 0;
     moveTo.title = moveTo.disabled ? "Files marked Trash aren't moved" : moveLabel(paths);
-    trash.lastChild.textContent = copies() ? "Trash" : paths.every(isTrashed) ? "Put back" : "Mark as Trash";
+    trash.lastChild.textContent = copies() ? "Trash" : paths.every(isTrashed) ? "Keep" : "Mark as Trash";
     trash.title = withShortcut(trash.lastChild.textContent, "trash");
     if ((paths.length > 1 || view.picked.size > 1) && !view.multiSelectSeen) {
       view.multiSelectSeen = true;
@@ -111,7 +112,7 @@ export function selection(ctx) {
       ];
     }
     return [
-      { label: paths.every(isTrashed) ? "Put back" : "Trash", shortcut: "trash", action: () => toggleTrash(paths) },
+      { label: paths.every(isTrashed) ? "Keep" : "Trash", shortcut: "trash", action: () => toggleTrash(paths) },
       { label: moveLabel(paths), enabled: state.movable(paths) > 0, submenu: moveTargets(paths) },
     ];
   }
@@ -242,4 +243,3 @@ export const LEAVE_UNSORTED = "Leave unsorted";
 
 export const trashedMark = () => el("span", { className: "folder-file-trashed", role: "img", ariaLabel: "Trashed", title: "Trashed" }, icon("trash"));
 
-export const copiesText = (n) => `${count(n)} ${n === 1 ? "copy" : "copies"}`;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   byKindNewestFirst,
-  describeChange,
+  folderApproval,
   folderTally,
   initialChoices,
   initialDuplicates,
@@ -14,7 +14,6 @@ import {
   planChoices,
   planDuplicates,
   setCopy,
-  totals,
 } from "../src/screens/review/review-choices.js";
 
 test("a file dragged to another folder leaves the first, and an emptied folder isn't planned", () => {
@@ -111,16 +110,10 @@ test("a file left where it is can be trashed, and stays there with its mark when
   ]);
 });
 
-test("the count leaves out a file already in the folder it goes to, and takes in the files trashed from Left", () => {
+test("the folders' count leaves out a file already in the folder it goes to, and names the folders files move into", () => {
   const choices = initialChoices([{ name: "Old", files: ["/d/Old/a.pdf", "/d/b.pdf"], existing: "/d/Old" }]);
-  const left = new LeftFiles(["/d/c.pdf"]);
-  left.trashed.add("/d/c.pdf");
-  assert.deepEqual(totals(choices, left, "/"), { moved: 1, trashed: 1 });
-});
-
-test("the button counts the moves and trashes, and says when there's nothing to apply", () => {
-  assert.equal(describeChange({ moved: 2, trashed: 1 }), "Move 2, Trash 1");
-  assert.equal(describeChange({ moved: 0, trashed: 0 }), "Nothing to apply");
+  const { label, count } = folderApproval(choices, "/");
+  assert.deepEqual({ label, count }, { label: "Move 1 file into 1 folder", count: 1 });
 });
 
 test("files left where they are go by kind, Other last, each kind newest first", () => {
@@ -157,7 +150,6 @@ test("keeping two copies files the first and lists the second under Left; trashi
     ["/d/x/a.pdf", "inFolder"],
   ]);
   assert.equal(left.size, 0);
-  assert.deepEqual(totals(choices, left, "/", [duplicate]), { moved: 2, trashed: 2 });
 });
 
 test("a copy kept is never trashed because the copy before it was marked Trash in its folder", () => {

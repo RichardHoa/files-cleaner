@@ -89,12 +89,11 @@ export function contextMenu(items) {
 
 export const IS_MAC = /Mac/.test(globalThis.navigator?.platform ?? "");
 
-/** `[macOS, others]`. Must match the bindings in `menu.rs`, except the Rules screen's own. */
+/** `[macOS, others]`. Must match the bindings in `menu.rs`, except the Rules and Session screens' own. */
 export const SHORTCUTS = {
   newScan: ["⌘N", "Ctrl+N"],
   selectAll: ["⌘A", "Ctrl+A"],
   trash: ["⌘⌫", "Ctrl+Delete"],
-  trashNow: ["⇧⌘⌫", "Ctrl+Shift+Delete"],
   rename: ["↩", "Enter"],
   settings: ["⌘,", "Ctrl+,"],
   edit: ["↩", "Enter"],
@@ -102,6 +101,7 @@ export const SHORTCUTS = {
   moveUp: ["⌥⌘↑", "Ctrl+Alt+↑"],
   moveDown: ["⌥⌘↓", "Ctrl+Alt+↓"],
   deleteRule: ["⌘⌫", "Delete"],
+  undo: ["⌘⌫", "Delete"],
 };
 
 export const shortcutText = (name, mac = IS_MAC) => SHORTCUTS[name][mac ? 0 : 1];
@@ -109,12 +109,12 @@ export const shortcutText = (name, mac = IS_MAC) => SHORTCUTS[name][mac ? 0 : 1]
 export const withShortcut = (text, name, mac = IS_MAC) => `${text} ${shortcutText(name, mac)}`;
 
 /** Ids must match `menu.rs`. */
-export const MENU_BAR_ITEMS = ["newScan", "selectAll", "trash", "trashNow", "rename", "review", "rules", "history", "settings", "help"];
+export const MENU_BAR_ITEMS = ["newScan", "selectAll", "trash", "rename", "review", "rules", "history", "settings", "help"];
 
 const MENU_BAR_LISTS = ["recent", "moveTo", "mergeInto"];
 
 /** A text field needs these keys itself. */
-const TYPING_TAKES = new Set(["trash", "trashNow", "rename"]);
+const TYPING_TAKES = new Set(["trash", "rename"]);
 
 /** In a text field Select All must select its text; with a sheet open nothing applies. */
 export function menuBar(items, { typing = false, blocked = false, selectText = () => {} } = {}) {

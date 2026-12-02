@@ -41,6 +41,11 @@ const nav = {
   settings: () => show(settings),
   /** `from` says where Back returns. */
   rules: (from = "home") => show(rules, from),
+  /** After Forget all files, nothing shown may still name the user's files. */
+  forgotten: () => {
+    dropKeptReview();
+    showRecent();
+  },
 };
 // A new scan ends the Review kept, and the reading it may still be doing.
 nav.steps = stepFlow({ findDuplicates, scan: (...args) => (dropKeptReview(), scan(...args)) }, nav);

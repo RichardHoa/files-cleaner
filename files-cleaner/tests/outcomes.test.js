@@ -10,7 +10,7 @@ test("Run progress says how many are done of how many, then the time left once t
 
 test("The put-back after a Cancel counts what has gone back, with its own time left", () => {
   const words = { verb: "Trashing", of: (n) => `${n} copies` };
-  assert.equal(describeRunProgress({ finished: 40, total: 312, phase: "puttingBack" }, words, "about 1 min left"), "Putting back 40 of 312 · about 1 min left");
+  assert.equal(describeRunProgress({ finished: 40, total: 312, phase: "puttingBack" }, words, "about 1 min left"), "Undoing 40 of 312 · about 1 min left");
 });
 
 test("The warning says a file the Trash wouldn't take stayed where it was, and says nothing when all went well", () => {

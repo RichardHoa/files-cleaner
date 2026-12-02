@@ -24,8 +24,8 @@ export function render(root, nav, start = null) {
   const configError = el("p", { className: "status error" });
   const tiles = el("div", { className: "tiles" });
   const status = el("p", { className: "status" });
-  const cancelButton = el("button", { type: "button", className: "small" }, "Cancel");
-  const scanActions = el("p", { hidden: true }, cancelButton);
+  const stopButton = el("button", { type: "button", className: "stop" }, "Stop scanning");
+  const scanActions = el("p", { hidden: true }, stopButton);
   const sessions = el("div");
   const seeAll = el("button", { type: "button", className: "link", hidden: true });
   seeAll.addEventListener("click", () => nav.history(1));
@@ -48,14 +48,14 @@ export function render(root, nav, start = null) {
   const cancel = () => {
     if (cancelled) return;
     cancelled = true;
-    cancelButton.disabled = true;
-    showStatus(status, "Stopping…");
+    stopButton.disabled = true;
+    stopButton.textContent = "Stopping…";
     cancelScan().catch((error) => showWarning(status, describeError(error)));
   };
-  cancelButton.addEventListener("click", cancel);
+  stopButton.addEventListener("click", cancel);
   const cancelOnEscape = (event) => {
     // Home was left while scanning: Escape belongs to the screen shown now.
-    if (!cancelButton.isConnected) return document.removeEventListener("keydown", cancelOnEscape);
+    if (!stopButton.isConnected) return document.removeEventListener("keydown", cancelOnEscape);
     if (event.key === "Escape") cancel();
   };
 
@@ -70,7 +70,8 @@ export function render(root, nav, start = null) {
         status.replaceChildren();
       } else {
         cancelled = false;
-        cancelButton.disabled = false;
+        stopButton.disabled = false;
+        stopButton.textContent = "Stop scanning";
         scanActions.hidden = false;
         document.addEventListener("keydown", cancelOnEscape);
         showStatus(status, `Scanning ${folder}…`);

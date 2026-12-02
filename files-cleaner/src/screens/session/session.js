@@ -25,39 +25,36 @@ import {
   trashPlace,
   visibleFiles,
 } from "../../shared/format.js";
-import { showMenu } from "../../shared/menus.js";
+import { showMenu, withShortcut } from "../../shared/menus.js";
 import { describeSummary, describeWarning, showRunProgress, warningBlock } from "../../shared/outcomes.js";
 
 const GROUP_COUNTS = {
   moved: (n) => `${count(n)} moved`,
   trashed: (n) => `${count(n)} trashed`,
-  putBack: (n) => `${count(n)} put back`,
+  undone: (n) => `${count(n)} undone`,
   attention: (n) => `${count(n)} ${n === 1 ? "needs" : "need"} attention`,
 };
 
 const ACTIONS = {
   undo: {
-    bulk: (n) => `Put back ${plural(n, "file")}`,
-    single: "Put back",
-    tickLabel: (name) => `Put back ${name}`,
-    busy: "Putting back…",
-    done: "put back",
-    progress: "Putting back",
+    many: (n) => `Undo ${plural(n, "file")}`,
+    single: "Undo",
+    busy: "Undoing…",
+    done: "undone",
+    progress: "Undoing",
     call: (sessionId, ids, onProgress) => undo(sessionId, ids, onProgress),
   },
   redo: {
-    bulk: (n) => `Move ${plural(n, "file")} again`,
+    many: (n) => `Move ${plural(n, "file")} again`,
     single: "Move again",
-    tickLabel: (name) => `Move ${name} again`,
     busy: "Moving…",
     done: "moved again",
     progress: "Moving",
     call: (sessionId, ids, onProgress) => redoOperations(sessionId, ids, onProgress),
   },
   retry: {
-    bulk: (n) => `Try ${plural(n, "file")} again`,
+    many: (n) => `Try ${plural(n, "file")} again`,
     single: "Try again",
-    tickLabel: (name) => `Try ${name} again`,
     busy: "Trying again…",
     done: "done",
     progress: "Retrying",
@@ -68,13 +65,15 @@ const ACTIONS = {
 const actionOf = (op) => ACTIONS[actionFor(op)] ?? null;
 
 /** Every file in a group that has an action has the same one. */
-const groupAction = (group) => group.operations.map(actionOf).find(Boolean) ?? null;
+const groupActionName = (group) => group.operations.map(actionFor).find(Boolean) ?? null;
+
+const groupAction = (group) => ACTIONS[groupActionName(group)] ?? null;
 
 const SORT_NAMES = { size: "biggest first", name: "by name", folder: "by folder" };
 
 export function render(root, nav, sessionId, from, result) {
   const fromHistory = from?.page != null;
-  const back = el("button", { type: "button" }, fromHistory ? "History" : "Home");
+  const back = el("button", { type: "button" }, "Back");
   back.addEventListener("click", () => (fromHistory ? nav.history(from.page) : nav.home()));
   const status = el("p", { className: "status" });
   const content = el("div");
@@ -121,9 +120,6 @@ export function render(root, nav, sessionId, from, result) {
     view.group = group?.group ?? null;
     let ticked = new Set();
 
-    const putAll = el("button", { type: "button", className: "primary" }, "Put all back");
-    putAll.hidden = !groups.some((g) => g.group === "moved" || g.group === "trashed");
-    putAll.addEventListener("click", () => act("Putting back…", (onProgress) => undo(sessionId, null, onProgress), "undo"));
     const header = el(
       "header",
       { className: "plan-head" },
@@ -134,7 +130,6 @@ export function render(root, nav, sessionId, from, result) {
         el("p", { className: "session-meta" }, `${formatDate(info.startedAt)} · `, el("span", { title: info.scanRoot }, rootName)),
         el("p", { className: "lead session-lead" }, sessionLead(operations, pathSeparator)),
       ),
-      el("div", { className: "actions" }, putAll),
     );
 
     const warningText = last && describeWarning(last.summary, { action: last.action, done: last.done, separator: pathSeparator });
@@ -214,17 +209,25 @@ export function render(root, nav, sessionId, from, result) {
     const listHeading = el("h2", {});
     const list = el("ul", { className: "plan-files session-files", ariaLabel: "Files" });
     const more = el("div", { className: "plan-more" });
-    const bulk = el("button", { type: "button" });
-    bulk.addEventListener("click", () => {
-      const action = groupAction(group);
-      const ids = [...ticked];
-      act(action.busy, (onProgress) => action.call(sessionId, ids, onProgress), actionFor(group.operations.find(actionOf)));
-    });
-    const bulkBar = el("div", { className: "session-bulk" }, bulk);
+    const run = el("button", { type: "button", className: "small" });
+    const toolbar = el("div", { className: "session-toolbar", role: "toolbar", ariaLabel: "Selected files" }, run);
     const pane = el("aside", { className: "plan-pane", ariaLabel: "Selected file" });
     let files = []; // the group's files that match the search
     const tickable = () => files.filter(actionOf).map((op) => op.id);
     let rows = []; // [{ op, row, box, target }] for the files on screen; `target` takes focus
+
+    /** The ticked files, or else the one in the pane, as Finder acts on the selected row. */
+    const targets = () => {
+      if (ticked.size) return [...ticked];
+      const current = rows.find((r) => r.op.id === view.selectedId)?.op;
+      return current && actionOf(current) ? [current.id] : [];
+    };
+    const actOn = (ids) => {
+      const action = groupAction(group);
+      if (action && ids.length) act(action.busy, (onProgress) => action.call(sessionId, ids, onProgress), groupActionName(group));
+    };
+    run.addEventListener("click", () => actOn(targets()));
+    const showError = (error) => showStatus(status, describeError(error), true);
 
     const select = (op) => {
       view.selectedId = op.id;
@@ -234,17 +237,16 @@ export function render(root, nav, sessionId, from, result) {
         r.row.ariaCurrent = current ? "true" : null;
       }
       drawPane(op);
+      drawToolbar();
     };
 
     function fileRow(op, index) {
       const action = actionOf(op);
-      const box = action ? el("input", { type: "checkbox", ariaLabel: action.tickLabel(fileName(op)) }) : null;
+      const box = action ? el("input", { type: "checkbox", ariaLabel: `Select ${fileName(op)}` }) : null;
       const folder = folderLabel(op, rootName);
       const row = el(
         "li",
         { className: "plan-file" },
-        // A file with no tick box in a list that has them keeps its place in the box's column.
-        box ?? (groupAction(group) ? el("span") : ""),
         el("span", { className: "plan-file-name", title: fileName(op) }, fileName(op)),
         // Wrapped in left-to-right marks so the right-to-left box keeps the folder's end, not its slashes.
         el(
@@ -253,6 +255,8 @@ export function render(root, nav, sessionId, from, result) {
           `‎${folder}‎`,
         ),
         el("span", { className: "plan-file-size", id: `session-size-${index}` }, formatSize(op.size)),
+        // A file with no tick box in a list that has them keeps its place in the box's column.
+        box ?? (groupAction(group) ? el("span") : ""),
       );
       // A file with no tick box, such as one stopped part-way, takes focus itself.
       const target = box ?? row;
@@ -273,20 +277,34 @@ export function render(root, nav, sessionId, from, result) {
         if (event.target !== box) target.focus();
       });
       const path = whereNow(op);
-      const openIt = () => openSessionFile(sessionId, op.id).catch((error) => showStatus(status, describeError(error), true));
+      const openIt = () => openSessionFile(sessionId, op.id).catch(showError);
       row.addEventListener("dblclick", (event) => {
         if (path && event.target !== box) openIt();
       });
       row.addEventListener("contextmenu", (event) => {
         event.preventDefault();
+        // As in Finder, a right-click outside the ticked files acts on that file alone.
+        if (!ticked.has(op.id) && ticked.size) {
+          ticked = new Set();
+          drawTicks();
+        }
         select(op);
-        if (path) showMenu(fileMenuItems([path], [], openIt, (error) => showStatus(status, describeError(error), true)));
+        const ids = targets();
+        const items = action && ids.length ? [{ label: action.many(ids.length), action: () => actOn(ids) }] : [];
+        if (path || items.length) showMenu(fileMenuItems(path ? [path] : [], items, path ? openIt : null, showError));
       });
       return { op, row, box, target };
     }
 
-    // ↑ and ↓ move between files; Space ticks the focused one (it is a tick box).
+    // ↑ and ↓ move between files; Space ticks the focused one (it is a tick box). ⌘⌫ isn't in the
+    // menu bar here, where it would read "Trash".
     list.addEventListener("keydown", (event) => {
+      if ((event.key === "Backspace" && event.metaKey) || event.key === "Delete") {
+        if (groupActionName(group) !== "undo") return;
+        event.preventDefault();
+        actOn(targets());
+        return;
+      }
       const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
       const at = rows.findIndex((r) => r.target === event.target);
       if (!step || at === -1) return;
@@ -308,7 +326,6 @@ export function render(root, nav, sessionId, from, result) {
         drawList();
       });
       selectAllLabel.hidden = !action;
-      bulkBar.hidden = !action;
       drawTicks();
 
       const current = selectedFile(
@@ -327,31 +344,30 @@ export function render(root, nav, sessionId, from, result) {
       selectAll.checked = ids.length > 0 && state === "all";
       selectAll.indeterminate = state === "some";
       selectAll.disabled = ids.length === 0;
+      drawToolbar();
+    }
+
+    function drawToolbar() {
       const action = groupAction(group);
+      toolbar.hidden = !action;
       if (!action) return;
-      bulk.textContent = ticked.size ? action.bulk(ticked.size) : "Nothing ticked";
-      bulk.disabled = ticked.size === 0;
+      const n = targets().length;
+      run.textContent = n ? action.many(n) : action.single;
+      run.disabled = n === 0;
+      run.title = groupActionName(group) === "undo" ? withShortcut(run.textContent, "undo") : "";
     }
 
     function drawPane(op) {
-      const action = actionOf(op);
       const path = whereNow(op);
-      const buttons = [];
-      if (path) {
-        const reveal = el("button", { type: "button" }, "Show in folder");
-        reveal.addEventListener("click", () => revealInFileManager(path).catch((error) => showStatus(status, describeError(error), true)));
-        buttons.push(reveal);
-      }
-      if (action) {
-        const one = el("button", { type: "button" }, action.single);
-        one.addEventListener("click", () => act(action.busy, (onProgress) => action.call(sessionId, [op.id], onProgress), actionFor(op)));
-        buttons.push(one);
-      }
+      const reveal = el("button", { type: "button" }, "Show in folder");
+      reveal.addEventListener("click", () => revealInFileManager(path).catch(showError));
+      const why = reasonLine(op);
       pane.replaceChildren(
         el("h3", { className: "plan-pane-name" }, fileName(op)),
+        why ? el("p", {}, why) : "",
         el("p", { className: "muted" }, formatSize(op.size)),
         el("p", {}, paneSentence(op, rootName, pathSeparator)),
-        buttons.length ? el("div", { className: "actions" }, ...buttons) : "",
+        path ? el("div", { className: "actions" }, reveal) : "",
       );
     }
 
@@ -378,9 +394,9 @@ export function render(root, nav, sessionId, from, result) {
       { className: "plan-list" },
       listHeading,
       el("div", { className: "filters" }, search, sort, selectAllLabel),
+      toolbar,
       list,
       more,
-      bulkBar,
     );
     content.replaceChildren(
       header,
@@ -401,14 +417,14 @@ export function render(root, nav, sessionId, from, result) {
 
 const GROUP_OF = {
   done: "moved",
-  undone: "putBack",
+  undone: "undone",
   skipped: "attention",
   failed: "attention",
   unrecoverable: "attention",
   started: "attention",
 };
 
-const GROUPS = ["moved", "trashed", "putBack", "attention"];
+const GROUPS = ["moved", "trashed", "undone", "attention"];
 
 /** An older Session's Trash went to a folder, so it counts as moved. */
 const toSystemTrash = (op) => op.kind === "trash" && op.inSystemTrash;
@@ -440,13 +456,13 @@ export function sessionLead(operations, separator) {
 /** One that stopped part-way counts every Operation it started. */
 export function sessionHeading(operations, status) {
   const carriedOut = operations.filter((op) => ["done", "undone", "unrecoverable"].includes(op.state)).length;
-  const putBack = operations.filter((op) => op.state === "undone").length;
+  const undone = operations.filter((op) => op.state === "undone").length;
   const files = (n) => plural(n, "file");
   switch (status) {
     case "undone":
       return `All ${files(carriedOut)} ${carriedOut === 1 ? "is" : "are"} back`;
     case "partlyUndone":
-      return `${count(putBack)} of ${files(carriedOut)} put back`;
+      return `${count(undone)} of ${files(carriedOut)} undone`;
     case "crashed":
       return `Stopped after ${count(carriedOut)} of ${files(operations.length)}`;
     default: {
@@ -477,9 +493,9 @@ export function paneSentence(op, rootName, separator) {
         move: () => `In ${splitPath(op.destination, separator).parent}.`,
         createFolder: () => "Created by this Session.",
       }[op.kind]();
-      return note ? `${where} Not put back: ${note}` : where;
+      return note ? `${where} Not undone: ${note}` : where;
     }
-    case "putBack": {
+    case "undone": {
       const where = op.kind === "createFolder" ? "Removed again." : `Back in ${folderLabel(op, rootName)}.`;
       return note ? `${where} Not moved again: ${note}` : where;
     }
@@ -487,5 +503,19 @@ export function paneSentence(op, rootName, separator) {
       const lead = ATTENTION_LEADS[op.state];
       return note ? `${lead}: ${note}` : `${lead}.`;
     }
+  }
+}
+
+/** One line on why the Session moved or trashed it. Null for a Session recorded before Reasons were. */
+export function reasonLine({ reason }) {
+  switch (reason?.type) {
+    case "duplicate":
+      return reason.kept ? `Duplicate: the kept copy is in ${reason.kept.join("/")}` : "Duplicate: no copy was kept";
+    case "suggestedFolder":
+      return `Suggested Folder: ${reason.folder}`;
+    case "emptiedFolder":
+      return "Emptied folder: everything in it moved out";
+    default:
+      return null;
   }
 }

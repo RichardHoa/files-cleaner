@@ -1,8 +1,11 @@
 // No DOM and no Tauri, so it can be tested. The screen changes it only through its methods.
+import { formatSize, plural } from "../../shared/format.js";
 import {
   addFolder,
+  copiesText,
   filedCopy,
   filedCopyTrashed,
+  folderApproval,
   initialChoices,
   initialDuplicates,
   leaveUnsorted,
@@ -12,8 +15,15 @@ import {
   moveFile,
   moveToOtherFolder,
   placeDuplicates,
+  planChoices,
+  planDuplicates,
   setCopy,
+  trashedCopies,
+  trashedCopiesIn,
 } from "./review-choices.js";
+
+/** Each pane's button approves its own part of the Plan. */
+export const PANES = ["duplicates", "folders", "left", "emptied"];
 
 export class ReviewState {
   /** "ask" means reading would take long, so it waits for the user. */
@@ -23,14 +33,18 @@ export class ReviewState {
   grouping = null;
   choices = [];
   left = new LeftFiles();
+  /** Offered only once a Move has emptied them. */
   emptied = [];
   emptiedTicked = new Set();
-  #emptiedWanted = false;
+  #root;
+  #separator;
   #sizes;
   #modified;
   #readAs;
 
-  constructor(result, duplicateGroups) {
+  constructor(result, duplicateGroups, separator = "/") {
+    this.#root = result.root;
+    this.#separator = separator;
     this.#sizes = new Map(result.entries.map((entry) => [entry.path, entry.size]));
     this.#modified = new Map(result.entries.map((entry) => [entry.path, entry.modified]));
     this.duplicates = initialDuplicates(duplicateGroups);
@@ -113,7 +127,11 @@ export class ReviewState {
     return added;
   }
 
+  /** The scan doesn't know where a moved copy went, so it can't be planned for Trash. */
+  movedCopies = new Set();
+
   setCopy(duplicate, path, fate) {
+    if (this.movedCopies.has(path)) return;
     setCopy(duplicate, path, fate, this.choices, this.left);
   }
 
@@ -127,12 +145,55 @@ export class ReviewState {
     this.duplicates = this.duplicates.filter((duplicate) => duplicate.copies.size > 1);
   }
 
-  /** Planned as "trash all", so no folder is made. */
-  trashNow(chosen) {
-    const folders = chosen
-      .filter((choice) => choice.files.size > 0)
-      .map((choice) => ({ name: choice.name.trim() || "No name", choice: { type: "trashAll" }, files: [...choice.files.keys()].map((path) => [path, "trash"]) }));
-    return { folders, trashed: (paths) => this.gone(paths) };
+  /** What the pane's button would run, as one Session, and the button's label. */
+  approval(pane) {
+    const none = { duplicates: [], folders: [], emptied: [], blocked: false };
+    if (pane === "duplicates") {
+      const n = trashedCopiesIn(this.duplicates);
+      const size = this.duplicates.reduce((sum, duplicate) => sum + duplicate.group.size * trashedCopies(duplicate), 0);
+      const label = n > 0 ? `Trash ${copiesText(n)} (${formatSize(size)})` : "No copies to trash";
+      return { ...none, duplicates: planDuplicates(this.duplicates), label, count: n };
+    }
+    if (pane === "folders") return { ...none, ...folderApproval(this.choices, this.#separator) };
+    if (pane === "left") {
+      const n = this.left.trashed.size;
+      return { ...none, folders: planChoices([], this.left), label: n > 0 ? `Trash ${plural(n, "file")}` : "No files marked Trash", count: n };
+    }
+    const ticked = this.emptied.filter((op) => this.emptiedTicked.has(op.id)).map((op) => op.source);
+    const label = ticked.length > 0 ? `Trash ${plural(ticked.length, "empty folder")}` : "No folders ticked";
+    return { ...none, emptied: ticked, label, count: ticked.length };
+  }
+
+  /** Reading may still add folders, so the Plan isn't done until it has. */
+  nothingLeft() {
+    return this.phase === "ready" && !this.more && PANES.every((pane) => this.approval(pane).count === 0);
+  }
+
+  /**
+   * These Operations ran and stayed so. A Filed Copy that moved is shown where it went, as its
+   * Duplicate Group may still be approved after.
+   */
+  settled(outcomes) {
+    const moved = outcomes.filter((outcome) => outcome.kind === "move" && outcome.destination);
+    for (const { source, destination } of moved) this.#relocate(source, destination);
+    this.gone(outcomes.filter((outcome) => outcome.kind !== "createFolder").map((outcome) => outcome.source));
+    const ran = new Set(outcomes.map((outcome) => outcome.operationId));
+    this.setEmptied(this.emptied.filter((op) => !ran.has(op.id)));
+  }
+
+  #relocate(from, to) {
+    const duplicate = this.duplicateOf.get(from);
+    if (!duplicate) return;
+    const inRoot = to.startsWith(this.#root + this.#separator);
+    const relativePath = (inRoot ? to.slice(this.#root.length + this.#separator.length) : to).split(this.#separator).filter(Boolean);
+    duplicate.copies = new Map([...duplicate.copies].map(([path, fate]) => [path === from ? to : path, fate]));
+    duplicate.group = { ...duplicate.group, copies: duplicate.group.copies.map((copy) => (copy.path === from ? { ...copy, path: to, relativePath } : copy)) };
+    if (duplicate.placed === from) duplicate.placed = to;
+    this.movedCopies.add(to);
+    this.duplicateOf.set(to, duplicate);
+    this.#readAs.set(to, this.#readAs.get(from) ?? from);
+    this.#sizes.set(to, this.#sizes.get(from));
+    this.#modified.set(to, this.#modified.get(from));
   }
 
   /** A Session moved or trashed these and they stayed so: they're no longer where the Review has them. */
@@ -196,14 +257,14 @@ export class ReviewState {
     return paths.filter((path) => !markedTrash(this.choices, this.left, path)).length;
   }
 
+  /** Ticks survive, as the same folder keeps its id; new ones start unticked, as the planner has them. */
   setEmptied(operations) {
     this.emptied = operations;
-    this.tickEmptied(this.#emptiedWanted);
+    this.emptiedTicked = new Set(operations.filter((op) => !op.error && (this.emptiedTicked.has(op.id) || op.ticked)).map((op) => op.id));
   }
 
-  /** Operations that can't happen stay unticked. */
-  tickEmptied(ticked) {
-    this.#emptiedWanted = ticked;
-    this.emptiedTicked = new Set(ticked ? this.emptied.filter((op) => !op.error).map((op) => op.id) : []);
+  tickEmptied(id, ticked) {
+    if (ticked) this.emptiedTicked.add(id);
+    else this.emptiedTicked.delete(id);
   }
 }

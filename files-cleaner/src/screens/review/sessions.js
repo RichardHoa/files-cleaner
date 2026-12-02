@@ -1,47 +1,63 @@
-// The Emptied Folders depend on everything the Plan moves, so the backend works them out again
-// after each change.
-import { buildReviewPlan, pathSeparator, previewReviewPlan, runPlan } from "../../shared/api.js";
+// Each pane's blue button runs its own part of the Plan as one Session. While one runs, the
+// others wait, so two Sessions never change the same folder at once.
+import { buildEmptiedFoldersPlan, buildReviewPlan, pathSeparator, runPlan } from "../../shared/api.js";
 import { busy, el, showStatus, showWarning } from "../../shared/dom.js";
 import { count, formatSize, plural } from "../../shared/format.js";
 import { refreshMenu } from "../../shared/menus.js";
-import { NOT_STARTED, describeNothingDone, describeWarning, notPutBack, runCancel, showCancelled, showRunProgress } from "../../shared/outcomes.js";
-import { describeChange, nameMissing, planChoices, planDuplicates, totals } from "./review-choices.js";
+import { NOT_STARTED, describeNothingDone, describeWarning, notPutBack, runStop, showRunProgress, showStopped } from "../../shared/outcomes.js";
+import { copiesText } from "./review-choices.js";
 
-/** In ms. Batches quick changes, as each answer reads the disk. */
-const EMPTIED_DELAY = 300;
+const files = (n) => plural(n, "file");
+
+const WORDS = {
+  duplicates: { verb: "Trashing", of: copiesText, every: "every copy", done: "trashed" },
+  folders: { verb: "Moving", of: files, every: "every file", done: "moved" },
+  left: { verb: "Trashing", of: files, every: "every file", done: "trashed" },
+  emptied: { verb: "Trashing", of: (n) => plural(n, "folder"), every: "every folder", done: "trashed" },
+};
+
+/** Unsorted is what the reading leaves, so it waits on it too. */
+const READ_PANES = new Set(["folders", "left"]);
+
+/** A choice, or several picked, is part of the Suggested Folders. */
+export const paneOf = (current) => (current === "duplicates" || current === "left" || current === "emptied" ? current : "folders");
 
 /** Blocked Operations are passed too: the Run skips them and lists them under Needs attention. */
-const runsOrIsListed = (op) => op.ticked || (Boolean(op.error) && (op.kind === "trash" || op.reason.type === "suggestedFolder"));
+const approvedIds = (plan, pane) =>
+  plan.operations
+    .filter((op) => (pane === "emptied" ? op.reason.type === "emptiedFolder" && !op.error : op.reason.type !== "emptiedFolder" && (op.ticked || Boolean(op.error))))
+    .map((op) => op.id);
 
 export function sessions(ctx, result) {
   const { nav, state, view } = ctx;
+  const back = el("button", { type: "button" }, "Back");
   const run = el("button", { type: "button", className: "primary" });
-  const cancel = el("button", { type: "button" }, "Cancel");
   const status = el("p", { className: "status review-run-status" });
-  // A folder's Trash Now starts from a menu, so its Cancel has no button to take the place of.
-  const trashNowCancel = el("button", { type: "button", className: "small", hidden: true });
-  const sessionCancel = runCancel("Puts back everything done so far");
-  const emptiedBox = el("input", { type: "checkbox" });
-  const emptiedText = el("span");
-  const emptied = el("label", { className: "review-emptied" }, emptiedBox, emptiedText);
+  const stop = runStop();
+  let runningPane = null;
   const skipped = skippedLine(result);
   const totalSize = result.entries.reduce((sum, entry) => sum + entry.size, 0);
 
   const node = el(
-    "header",
-    { className: "plan-head" },
+    "div",
+    {},
+    el("div", { className: "actions" }, back),
     el(
-      "div",
-      {},
-      el("h1", { title: result.root }, ctx.rootName),
+      "header",
+      { className: "plan-head" },
       el(
-        "p",
-        { className: "lead" },
-        `${plural(result.entries.length, "item")} · ${formatSize(totalSize)}`,
-        ...(skipped ? [" · ", skippedPopover(skipped)] : []),
+        "div",
+        {},
+        el("h1", { title: result.root }, ctx.rootName),
+        el(
+          "p",
+          { className: "lead" },
+          `${plural(result.entries.length, "item")} · ${formatSize(totalSize)}`,
+          ...(skipped ? [" · ", skippedPopover(skipped)] : []),
+        ),
       ),
+      el("div", { className: "review-run" }, el("div", { className: "actions" }, run), el("div", { className: "review-run-progress" }, status)),
     ),
-    el("div", { className: "review-run" }, el("div", { className: "actions" }, emptied, cancel, run), el("div", { className: "review-run-progress" }, status, trashNowCancel)),
   );
 
   function skippedPopover({ label, detail: text }) {
@@ -62,125 +78,112 @@ export function sessions(ctx, result) {
     return wrap;
   }
 
-  cancel.addEventListener("click", () => {
-    if (ctx.reading.cancel()) cancel.disabled = true;
-  });
-  emptiedBox.addEventListener("change", () => {
-    state.tickEmptied(emptiedBox.checked);
-    drawHeader();
+  back.addEventListener("click", () => nav.back());
+  run.addEventListener("click", () => {
+    const pane = paneOf(view.current);
+    if (view.running) return pane === runningPane && stop.stop(drawHeader);
+    if (READ_PANES.has(pane) && ctx.reading.stoppable()) return ctx.reading.stop();
+    approve(pane);
   });
 
   /** The menu bar too, as it must be greyed out while a Session runs. */
   function drawHeader() {
     refreshMenu();
-    const possible = state.emptied.filter((op) => !op.error);
-    emptied.hidden = possible.length === 0;
-    emptied.title = possible.map((op) => `${op.relativePath.join("/")}/`).join("\n");
-    emptiedText.textContent = `Also trash ${plural(possible.length, "emptied folder")}`;
-    const ticked = possible.filter((op) => state.emptiedTicked.has(op.id)).length;
-    emptiedBox.checked = ticked > 0;
-    run.classList.toggle("primary", !sessionCancel.shownOn(run));
+    const pane = paneOf(view.current);
+    back.disabled = view.running;
+    run.classList.replace("stop", "primary");
     run.title = "";
-    if (sessionCancel.shownOn(run)) return sessionCancel.draw();
-    if (state.phase === "reading" || state.more === "reading") {
-      run.textContent = "Waiting for folders…";
-      run.disabled = true;
+    if (view.running && pane === runningPane) return stop.draw(run);
+    run.disabled = true;
+    if (view.running) {
+      run.textContent = "Waiting…";
       return;
     }
-    const change = totals(state.choices, state.left, pathSeparator, state.duplicates);
-    run.textContent = describeChange(change, ticked);
-    run.disabled = view.running || change.moved + change.trashed + ticked === 0 || state.choices.some(nameMissing);
+    if (READ_PANES.has(pane) && ctx.reading.stoppable()) {
+      run.classList.replace("primary", "stop");
+      run.textContent = ctx.reading.stopping() ? "Stopping…" : "Stop reading";
+      run.disabled = ctx.reading.stopping();
+      return;
+    }
+    if (READ_PANES.has(pane) && state.phase !== "ready") {
+      run.textContent = "Waiting for folders…";
+      return;
+    }
+    const approval = state.approval(pane);
+    run.textContent = approval.label;
+    run.disabled = approval.count === 0 || approval.blocked;
   }
 
-  run.addEventListener("click", () => (sessionCancel.shownOn(run) ? sessionCancel.cancel() : runApproved()));
-  trashNowCancel.addEventListener("click", () => sessionCancel.cancel());
-
-  async function runApproved() {
-    clearTimeout(emptiedTimer);
+  async function approve(pane) {
+    const approval = state.approval(pane);
+    if (approval.count === 0 || approval.blocked) return;
+    const words = WORDS[pane];
     view.running = true;
-    sessionCancel.start(run);
-    drawHeader();
-    const session = await busy(status, [cancel], "Planning…", async () => {
-      const plan = await buildReviewPlan(planDuplicates(state.duplicates), planChoices(state.choices, state.left));
-      if (sessionCancel.asked) return NOT_STARTED;
-      const approved = plan.operations
-        .filter((op) => (op.reason.type === "emptiedFolder" ? state.emptiedTicked.has(op.id) && !op.error : runsOrIsListed(op)))
-        .map((op) => op.id);
-      return runPlan(approved, showRunProgress(status, { verb: "Moving", of: (n) => plural(n, "item") }));
-    });
-    view.running = false;
-    const tooLate = sessionCancel.finish();
-    if (session?.cancelled) {
-      const notBack = notPutBack(session);
-      state.gone(notBack.map((outcome) => outcome.source));
-      showCancelled(status, notBack, { every: "everything", of: (n) => plural(n, "item") });
-      refreshEmptied();
-      ctx.redraw.pane();
-    } else if (session?.sessionId) return nav.session(session.sessionId, null, { summary: session, action: "run", done: "moved", tooLate });
-    // A Run that did nothing keeps no Session: the review stays, saying why.
-    else if (session) showWarning(status, describeNothingDone(session, "moved", pathSeparator));
-    drawHeader();
-  }
-
-  /** A Session of its own; files that couldn't go stay in their folder. */
-  async function trashFoldersNow(chosen) {
-    if (view.running) return;
-    const { folders, trashed } = state.trashNow(chosen);
-    if (folders.length === 0) return showWarning(status, "Nothing was trashed. No files are listed there.");
-    clearTimeout(emptiedTimer);
-    const at = Math.min(...chosen.map((choice) => state.choices.indexOf(choice)));
-    view.running = true;
-    trashNowCancel.hidden = false;
-    sessionCancel.start(trashNowCancel);
+    runningPane = pane;
+    stop.start();
     ctx.redraw.pane();
-    const summary = await busy(status, [run, cancel], "Trashing files…", async () => {
-      const plan = await buildReviewPlan([], folders);
-      if (sessionCancel.asked) return NOT_STARTED;
-      const approved = plan.operations.filter((op) => op.reason.type === "suggestedFolder" && (op.ticked || Boolean(op.error))).map((op) => op.id);
-      return runPlan(approved, showRunProgress(status, { verb: "Trashing", of: (n) => plural(n, "file") }));
+    let plan = null;
+    const summary = await busy(status, [], "Planning…", async () => {
+      plan = pane === "emptied" ? await buildEmptiedFoldersPlan(approval.emptied) : await buildReviewPlan(approval.duplicates, approval.folders);
+      if (stop.asked) return NOT_STARTED;
+      return runPlan(approvedIds(plan, pane), showRunProgress(status, words));
     });
-    view.running = false;
-    const tooLate = sessionCancel.finish();
-    trashNowCancel.hidden = true;
-    drawHeader();
+    // When the Run's `Summary` isn't `cancelled`, the Stop came too late.
+    const tooLate = stop.asked;
     if (summary?.cancelled) {
       const notBack = notPutBack(summary);
-      trashed(notBack.map((outcome) => outcome.source));
-      showCancelled(status, notBack, { every: "every file", of: (n) => plural(n, "file") });
+      state.settled(notBack);
+      showStopped(status, notBack, words);
     } else if (summary) {
-      trashed(summary.done.map((outcome) => outcome.source));
-      const warning = describeWarning(summary, { action: "run", done: "trashed", separator: pathSeparator });
-      // A Trash Now that did nothing keeps no Session.
-      if (!summary.sessionId) showWarning(status, describeNothingDone(summary, "trashed", pathSeparator));
+      state.settled(summary.done);
+      const warning = describeWarning(summary, { action: "run", done: words.done, separator: pathSeparator });
+      const done = summary.done.filter((outcome) => outcome.kind !== "createFolder").length;
+      // A Run that did nothing keeps no Session.
+      if (!summary.sessionId) showWarning(status, describeNothingDone(summary, words.done, pathSeparator));
       else if (warning) showWarning(status, warning);
-      else showStatus(status, `${tooLate ? "Too late to cancel · " : ""}${plural(summary.done.length, "file")} trashed · undo from History`);
+      else showStatus(status, `${tooLate ? "Too late to stop · " : ""}${words.of(done)} ${words.done} · undo from History`);
     }
-    if (view.renaming && !state.choices.includes(view.renaming.choice)) view.renaming = null;
-    const listed = view.current === "picked" ? [...view.picked] : [view.current];
-    if (listed.some((choice) => chosen.includes(choice))) ctx.show(state.choices[Math.min(at, state.choices.length - 1)] ?? "left");
-    else ctx.redraw.pane();
+    if (summary && plan && (pane === "folders" || pane === "emptied")) await findEmptied(plan);
+    stop.finish();
+    view.running = false;
+    runningPane = null;
+    if (summary?.sessionId && !summary.cancelled && state.nothingLeft()) {
+      return nav.session(summary.sessionId, null, { summary, action: "run", done: words.done, tooLate });
+    }
+    showStillListed();
   }
 
-  /** Changes can outrun the backend, so only the latest answer counts. */
-  let emptiedTimer = 0;
-  let emptiedAsked = 0;
-  const refreshEmptied = () => {
-    clearTimeout(emptiedTimer);
-    emptiedTimer = setTimeout(async () => {
-      if (!node.isConnected) return;
-      const asked = ++emptiedAsked;
-      try {
-        const plan = await previewReviewPlan(planDuplicates(state.duplicates), planChoices(state.choices, state.left));
-        if (asked !== emptiedAsked || !node.isConnected) return;
-        state.setEmptied(plan.operations.filter((op) => op.reason.type === "emptiedFolder"));
-        drawHeader();
-      } catch {
-        // A name that can't be a folder name: the Emptied Folders stay as they were until it's fixed.
-      }
-    }, EMPTIED_DELAY);
-  };
+  /**
+   * Only a Move can leave a folder empty, and only once it has run is the folder really empty, so
+   * the folders it would empty are checked again now.
+   */
+  async function findEmptied(plan) {
+    const emptiedByMove = plan.operations.filter((op) => op.reason.type === "emptiedFolder" && !op.error).map((op) => op.source);
+    const folders = [...new Set([...state.emptied.map((op) => op.source), ...emptiedByMove])];
+    if (folders.length === 0) return;
+    try {
+      const emptied = await buildEmptiedFoldersPlan(folders);
+      state.setEmptied(emptied.operations.filter((op) => op.reason.type === "emptiedFolder"));
+    } catch {
+      // The Emptied Folders stay as they were; the folders can still be trashed from Finder.
+    }
+  }
 
-  return { node, drawHeader, status, refreshEmptied, trashFoldersNow };
+  /** The pane shown may have been run empty, so something else is shown. */
+  function showStillListed() {
+    if (view.renaming && !state.choices.includes(view.renaming.choice)) view.renaming = null;
+    const picked = new Set([...view.picked].filter((choice) => state.choices.includes(choice)));
+    view.picked = picked;
+    const gone =
+      (view.current === "emptied" && state.emptied.length === 0) ||
+      (view.current === "picked" && picked.size < 2) ||
+      (typeof view.current === "object" && !state.choices.includes(view.current));
+    if (!gone) return ctx.redraw.pane();
+    if (view.current === "emptied") return ctx.show("left");
+    ctx.show(state.emptied.length > 0 ? "emptied" : (state.choices[0] ?? "left"));
+  }
+
+  return { node, drawHeader, status };
 }
 
 // One quiet line: what was left out matters only to some.

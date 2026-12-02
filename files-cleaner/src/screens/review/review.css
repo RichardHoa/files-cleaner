@@ -352,21 +352,6 @@
   margin-bottom: var(--space-2);
 }
 
-.duplicates-trash-now,
-.duplicates-trash-now button {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.duplicates-trash-status {
-  margin: var(--space-2) 0 0;
-}
-
-.duplicates-trash-status:empty {
-  display: none;
-}
-
 .duplicates-note {
   font-size: inherit;
 }
@@ -497,16 +482,6 @@
   justify-content: flex-end;
 }
 
-.review-emptied {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-}
-
-.review-emptied[hidden] {
-  display: none;
-}
-
 .review-run-progress {
   display: flex;
   align-items: center;
@@ -514,7 +489,7 @@
   margin-block-start: var(--space-1);
 }
 
-.review-run-progress:not(:has(> .review-run-status:not(:empty), > button:not([hidden]))) {
+.review-run-progress:not(:has(> .review-run-status:not(:empty))) {
   display: none;
 }
 
@@ -523,10 +498,6 @@
   min-inline-size: 0;
   margin: 0;
   text-align: end;
-}
-
-.review-run-progress > button {
-  flex: none;
 }
 
 .review-run-status .progress-line-path {

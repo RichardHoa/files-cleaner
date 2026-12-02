@@ -16,6 +16,10 @@ _Avoid_: target dir, source folder
 A file with an extension sitting directly in the Scan Root, not inside any of its subfolders. Only Loose Files are gathered into Suggested Folders; files deeper down are still checked for duplicates, and a few are read to describe their subfolder as a place files could go.
 _Avoid_: top-level file, root file
 
+**Scan**:
+All the work on one Scan Root, from the scan until nothing in its Plan is left to approve: scanning, reading files, and every Session run from it, one Session at a time. Scanning the same Scan Root again replaces its Scan, and quitting the app ends every Scan not running a Session. Several Scans may be open at once, but never two whose Scan Roots are the same or one inside the other. While a Scan is scanning or running a Session, nothing may be put back into its Scan Root.
+_Avoid_: session, job, run
+
 **Recent Scan Root**:
 One of the last three folders the user started a scan of (most recent first, no repeats), offered so they can scan it again without picking. Picking a folder and then cancelling at the protected-path warning doesn't make it recent.
 _Avoid_: recent folder, favourite, bookmark
@@ -65,7 +69,7 @@ _Avoid_: keeper rule, preference
 ### Planning
 
 **Plan**:
-The full list of proposed Operations for one Scan Root, shown grouped by Reason, one line per Operation, with the selected Operation's Reason beside it, for the user to approve, untick, or cancel. The Review screen approves the whole Plan at once, from one button; nothing happens to the files before that, except a Trash Now.
+The full list of proposed Operations for one Scan Root, shown grouped by Reason, one line per Operation, with the selected Operation's Reason beside it, for the user to approve or untick. The Plan is approved one part at a time, in any order: the Duplicate Groups' copies marked Trash, every Suggested Folder's files (with the files in them marked Trash), the Unsorted files marked Trash, or the Emptied Folders ticked; each approval is its own Session. Nothing happens to the files before a part is approved.
 _Avoid_: preview, proposal
 
 **Operation**:
@@ -73,12 +77,8 @@ One atomic file-system change: Move (possibly under a new name), Trash, or Creat
 _Avoid_: action, step, task
 
 **Reason**:
-Why the Plan proposes an Operation: a **Duplicate** (naming a Kept Copy it leaves in place, if any), a **Suggested Folder** (naming that folder) or an **Emptied Folder** (every item in it leaves, so the folder itself is offered for Trash, unticked). The Plan is grouped by Reason. Why an Operation was skipped or failed is not a Reason: that is its Note.
+Why the Plan proposes an Operation: a **Duplicate** (naming a Kept Copy it leaves in place, if any), a **Suggested Folder** (naming that folder) or an **Emptied Folder** (every item in it leaves, so the folder itself is offered for Trash, unticked, once those items have left). The Plan is grouped by Reason. Why an Operation was skipped or failed is not a Reason: that is its Note.
 _Avoid_: cause, source, explanation
-
-**Trash Now**:
-Carrying out part of the Plan on its own, before the rest is approved: the Duplicate Groups' copies marked Trash, or every file listed in one or more Suggested Folders, which then leave the Plan. Only those files go to the System Trash, never a folder already on disk or what else it holds. A Duplicate Group whose Filed Copy is trashed this way keeps another of its copies, so one always survives.
-_Avoid_: quick trash, delete now
 
 **Note**:
 Why an Operation of a Session didn't happen: why it was skipped, failed or couldn't be recovered, or why the last Undo or Redo of it didn't happen ("It no longer exists").
@@ -99,7 +99,7 @@ _Avoid_: Finder-style suffix, copy suffix
 ### Grouping
 
 **Suggested Folder**:
-A folder the Plan gathers Loose Files into: made by one of the user's Rules, proposed by the tool, or added by the user. A Rule's folder holds the files it matched, however few, which are never read unless the Rule groups by meaning; when the Rule puts its files into one named folder, the tool may place other read files in it too. For the rest, the tool proposes one only for files that share a topic (at least half of them, and at least two) or for files of one kind it never reads, such as images (or of any kind, without the Grouping Models), and names it after that topic or kind; read files that share no topic are left where they are. It goes into the existing folder it matched or the user picked, a new folder in the Scan Root (the default) or somewhere else the user picks on the same disk. Trashing all its files is done file by file, or at once with Trash Now, never as where it goes. The user can merge one into another, or move all its files to Unsorted; files marked Trash stay in it, and it goes away once nothing is left in it. Moving files, one or many, takes only the ones not marked Trash; a mark Trash belongs to the file, wherever it's listed. A Suggested Folder always has a name: leaving the name empty never means "trash".
+A folder the Plan gathers Loose Files into: made by one of the user's Rules, proposed by the tool, or added by the user. A Rule's folder holds the files it matched, however few, which are never read unless the Rule groups by meaning; when the Rule puts its files into one named folder, the tool may place other read files in it too. For the rest, the tool proposes one only for files that share a topic (at least half of them, and at least two) or for files of one kind it never reads, such as images (or of any kind, without the Grouping Models), and names it after that topic or kind; read files that share no topic are left where they are. It goes into the existing folder it matched or the user picked, a new folder in the Scan Root (the default) or somewhere else the user picks on the same disk. Trashing all its files is done by marking them Trash, never as where it goes. The user can merge one into another, or move all its files to Unsorted; files marked Trash stay in it, and it goes away once nothing is left in it. Moving files, one or many, takes only the ones not marked Trash; a mark Trash belongs to the file, wherever it's listed. A Suggested Folder always has a name: leaving the name empty never means "trash".
 _Avoid_: cluster, group, category, proposed folder
 
 **Unsorted**:
@@ -117,20 +117,20 @@ _Avoid_: AI, smart features, LLM
 ### History
 
 **Session**:
-One approved Plan being carried out, from the first Operation to the last; the unit that Undo reverses. A Session from the Review screen is the whole approved Plan, or one Trash Now. Every Operation that can happen does: one that can't is skipped with a Note and the rest carry on. Any approved Plan that changes something on disk is a Session, even if some of its Operations were skipped; one where nothing happened is not. Trying a skipped or failed Operation again later adds it to the same Session.
+One approved Plan, or part of one, being carried out, from the first Operation to the last; the unit that Undo reverses. A Session from the Review screen is one approved part of the Plan. Every Operation that can happen does: one that can't is skipped with a Note and the rest carry on. Any approved Plan that changes something on disk is a Session, even if some of its Operations were skipped; one where nothing happened is not. Trying a skipped or failed Operation again later adds it to the same Session.
 _Avoid_: run, job, cleanup
 
 **Journal**:
-The record of a Session's Operations, each written down before it happens, so the Session can be undone even after the app restarts.
+The record of a Session's Operations, each written down before it happens with its Reason, so the Session can be undone even after the app restarts and History can say why each file moved or went to Trash.
 _Avoid_: log, history file
 
 **Undo**:
 Reversing completed Operations of a Session, in reverse order, using its Journal: all of them at once, or only the ones the user picks. A file the user has emptied from the System Trash can't be recovered.
-_Avoid_: rollback, revert
+_Avoid_: rollback, revert, put back
 
-**Cancel** (a Session):
-Stopping a Session while it is still being carried out and putting back everything it did so far, once the Operation under way has finished. If everything goes back, no Session is kept; if some files can't, the Session stays, partly undone, with a Note on each. Cancelling has no partial form: there is no stopping that keeps what was done.
-_Avoid_: stop, abort
+**Stop** (a Session):
+Stopping a Session while it is still being carried out and undoing everything it did so far, once the Operation under way has finished. If everything goes back, no Session is kept; if some files can't, the Session stays, partly undone, with a Note on each. Stopping has no partial form: there is no stopping that keeps what was done.
+_Avoid_: cancel, abort, put back
 
 **Redo**:
 Carrying out an undone Operation again, putting the item back where its Session put it (or in the System Trash again, for a Trash); skipped if the item changed since Undo put it back.

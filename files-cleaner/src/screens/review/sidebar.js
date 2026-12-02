@@ -71,6 +71,7 @@ export function sidebar(ctx) {
             ...(state.more ? [sidebarItem("folders", state.more === "reading" ? "Reading…" : "Reading failed", null)] : []),
             newFolder,
             sidebarItem("left", UNSORTED, state.left.size - state.left.trashed.size, "", "files"),
+            ...(state.emptied.length > 0 ? [sidebarItem("emptied", "Emptied Folders", state.emptied.length)] : []),
           ]
         : [foldersItem()]),
     );
@@ -138,12 +139,6 @@ export function sidebar(ctx) {
       { label: "Rename", shortcut: "rename", action: () => renameListed(choice) },
       { label: "Merge into…", enabled: others.length > 0, submenu: others },
       { separator: true },
-      {
-        label: `Trash all ${plural(choice.files.size, "file")} now`,
-        shortcut: "trashNow",
-        enabled: choice.files.size > 0 && !view.running,
-        action: () => ctx.sessions.trashFoldersNow([choice]),
-      },
       { label: `Leave ${plural(going, "file")} unsorted`, enabled: going > 0, action: () => leaveUnsorted([choice]) },
     ];
   }
@@ -154,7 +149,6 @@ export function sidebar(ctx) {
     if (chosen.length === 1) return showMenu(folderMenuItems(choice));
     const folders = plural(chosen.length, "folder");
     showMenu([
-      { label: `Trash ${folders} now`, shortcut: "trashNow", enabled: !view.running, action: () => ctx.sessions.trashFoldersNow(chosen) },
       { label: `Leave files of ${folders} unsorted`, enabled: chosen.some((other) => folderTally(other).going > 0), action: () => leaveUnsorted(chosen) },
     ]);
   }
