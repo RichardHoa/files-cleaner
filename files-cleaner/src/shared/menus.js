@@ -109,9 +109,9 @@ export const shortcutText = (name, mac = IS_MAC) => SHORTCUTS[name][mac ? 0 : 1]
 export const withShortcut = (text, name, mac = IS_MAC) => `${text} ${shortcutText(name, mac)}`;
 
 /** Ids must match `menu.rs`. */
-export const MENU_BAR_ITEMS = ["newScan", "selectAll", "trash", "rename", "review", "rules", "history", "settings", "help"];
+export const MENU_BAR_ITEMS = ["newScan", "selectAll", "trash", "rename", "rules", "history", "settings", "help"];
 
-const MENU_BAR_LISTS = ["recent", "moveTo", "mergeInto"];
+const MENU_BAR_LISTS = ["recent", "scans", "moveTo", "mergeInto"];
 
 /** A text field needs these keys itself. */
 const TYPING_TAKES = new Set(["trash", "rename"]);
@@ -130,6 +130,7 @@ export function menuBar(items, { typing = false, blocked = false, selectText = (
     state: {
       enabled: MENU_BAR_ITEMS.filter((id) => action(id)),
       recent: listed("recent"),
+      scans: listed("scans"),
       moveTo: listed("moveTo"),
       mergeInto: listed("mergeInto"),
     },

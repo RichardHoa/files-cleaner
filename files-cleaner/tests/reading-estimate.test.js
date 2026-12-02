@@ -16,8 +16,8 @@ test("a finished run updates the stored average", () => {
   assert.equal(updatedAverage(4, { seconds: 120, files: 20 }), 5);
 });
 
-test("reading is asked about only when it takes over 10 minutes, at 4 s a file with no history", () => {
-  assert.equal(readingNeedsAsking({ average: null, toRead: 150 }), false);
-  assert.equal(readingNeedsAsking({ average: null, toRead: 151 }), true);
+test("reading is asked about only when it takes over 5 minutes, at 4 s a file with no history", () => {
+  assert.equal(readingNeedsAsking({ average: null, toRead: 75 }), false);
+  assert.equal(readingNeedsAsking({ average: null, toRead: 76 }), true);
   assert.equal(readingNeedsAsking({ average: 1, toRead: 300 }), false);
 });

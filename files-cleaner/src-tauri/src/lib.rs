@@ -1,6 +1,6 @@
 //! Thin on purpose: the logic lives in the core library (ADR-0003).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,10 +40,10 @@ const PDFIUM_LIBRARY: &str = "pdfium/pdfium.dll";
 const PDFIUM_LIBRARY: &str = "pdfium/libpdfium.so";
 const TESSDATA_FOLDER: &str = "tessdata";
 
-/// Kept here so the UI doesn't send them back. One lock holds them all, so
-/// neither outlives its scan.
+/// Each open Scan's, by Scan Root, kept here so the UI doesn't send them back.
+/// One lock holds them all, so neither outlives its scan.
 #[derive(Default)]
-struct Latest(Mutex<Option<Scanned>>);
+struct Scans(Mutex<HashMap<PathBuf, Scanned>>);
 
 struct Scanned {
     scan: Arc<ScanResult>,
@@ -64,15 +64,14 @@ struct ScanFlag {
     cancelled: u64,
 }
 
-/// Like `Scanning`: a Cancel can reach the app before its Run has started.
+/// By Run ID, as Scans run Sessions side by side. Like `Scanning`, a Cancel
+/// can reach the app before its Run has started.
 #[derive(Default)]
-struct Running(Mutex<ScanFlag>);
+struct Running(Mutex<HashMap<u64, Arc<AtomicBool>>>);
 
+/// By Scan Root, so stopping one Scan's reading leaves the others'.
 #[derive(Default)]
-struct Analysing {
-    cancel: Mutex<Arc<AtomicBool>>,
-    stop: Mutex<Arc<AtomicBool>>,
-}
+struct Analysing(Mutex<HashMap<PathBuf, Arc<AtomicBool>>>);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -202,7 +201,7 @@ fn scan_root_warning(app: AppHandle, scan_root: PathBuf) -> Result<Option<String
 #[tauri::command]
 async fn scan(
     app: AppHandle,
-    latest: State<'_, Latest>,
+    scans: State<'_, Scans>,
     scanning: State<'_, Scanning>,
     scan_root: PathBuf,
     scan_id: u64,
@@ -223,21 +222,26 @@ async fn scan(
         eprintln!("Couldn't save the Recent Scan Roots: {}", e.message);
     }
     let journal_dir = journal_dir(&app)?;
+    let walked = scan_root.clone();
     let result = blocking(move || {
         // Makes it busy, so nothing is undone into it while it's scanned (ADR-0015).
-        let _busy = core::lock_scan_root(&journal_dir, &scan_root).map_err(|e| e.to_string())?;
+        let _busy = core::lock_scan_root(&journal_dir, &walked).map_err(|e| e.to_string())?;
         // A closed window can't receive progress; the scan carries on.
-        core::scan_with_progress(&scan_root, &loaded.config, &cancel, |progress| {
+        core::scan_with_progress(&walked, &loaded.config, &cancel, |progress| {
             let _ = on_progress.send(progress);
         })
         .map_err(|e| e.to_string())
     })
     .await?;
-    *latest.0.lock().unwrap() = Some(Scanned {
-        scan: Arc::new(result.clone()),
-        duplicates: None,
-        plan: None,
-    });
+    // Scanning a Scan Root again replaces its Scan.
+    scans.0.lock().unwrap().insert(
+        scan_root,
+        Scanned {
+            scan: Arc::new(result.clone()),
+            duplicates: None,
+            plan: None,
+        },
+    );
     Ok(result)
 }
 
@@ -245,14 +249,15 @@ async fn scan(
 #[tauri::command]
 async fn find_duplicates(
     app: AppHandle,
-    latest: State<'_, Latest>,
+    scans: State<'_, Scans>,
     scanning: State<'_, Scanning>,
+    scan_root: PathBuf,
     on_progress: Channel<DuplicateProgress>,
 ) -> Result<Vec<DuplicateGroup>, CommandError> {
     // The scan's flag: a Cancel that came in since the scan ended stops this too.
     let cancel = Arc::clone(&scanning.0.lock().unwrap().cancel);
     let rule = read_config(&app)?.config.default_copy_rule;
-    let scan = latest_scan(&latest)?;
+    let scan = open_scan(&scans, &scan_root)?;
     let searched = Arc::clone(&scan);
     let groups = blocking(move || {
         // A closed window can't receive progress; the search carries on.
@@ -263,11 +268,11 @@ async fn find_duplicates(
     })
     .await?;
     // Kept only if no newer scan came in while searching.
-    if let Some(scanned) = latest
+    if let Some(scanned) = scans
         .0
         .lock()
         .unwrap()
-        .as_mut()
+        .get_mut(&scan_root)
         .filter(|s| Arc::ptr_eq(&s.scan, &scan))
     {
         scanned.duplicates = Some(Arc::new(groups.clone()));
@@ -292,52 +297,48 @@ fn journal_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
 #[tauri::command]
 async fn run_plan(
     app: AppHandle,
-    latest: State<'_, Latest>,
+    scans: State<'_, Scans>,
     running: State<'_, Running>,
+    scan_root: PathBuf,
     approved: Vec<String>,
     run_id: u64,
     on_progress: Channel<RunProgress>,
 ) -> Result<Summary, CommandError> {
-    let cancel = {
-        let mut flag = running.0.lock().unwrap();
-        flag.id = run_id;
-        flag.cancel = Arc::new(AtomicBool::new(flag.cancelled == run_id));
-        Arc::clone(&flag.cancel)
-    };
+    let cancel = Arc::clone(running.0.lock().unwrap().entry(run_id).or_default());
     let journal_dir = journal_dir(&app)?;
-    let plan = latest
+    let plan = scans
         .0
         .lock()
         .unwrap()
-        .as_ref()
+        .get(&scan_root)
         .and_then(|s| s.plan.clone());
     let plan = plan.ok_or_else(|| CommandError::new("Build a Plan first"))?;
-    blocking(move || {
+    let stopped = Arc::clone(&cancel);
+    let summary = blocking(move || {
         // A closed window can't receive progress; the Run carries on.
         core::run_with_progress(
             &plan,
             &approved,
             &journal_dir,
             &SystemTrash,
-            &cancel,
+            &stopped,
             |progress| {
                 let _ = on_progress.send(progress);
             },
         )
     })
-    .await
+    .await;
+    // Set, so a Cancel that comes in later says it was too late.
+    cancel.store(true, Ordering::Relaxed);
+    summary
 }
 
 /// The Operation under way finishes, then everything the Run did is put back.
 /// False once the Run has finished, as nothing will be put back.
 #[tauri::command]
 fn cancel_run(running: State<'_, Running>, run_id: u64) -> bool {
-    let mut flag = running.0.lock().unwrap();
-    if flag.id != run_id {
-        flag.cancelled = run_id;
-        return true;
-    }
-    !flag.cancel.swap(true, Ordering::Relaxed)
+    let mut runs = running.0.lock().unwrap();
+    !runs.entry(run_id).or_default().swap(true, Ordering::Relaxed)
 }
 
 /// Progress is reported the way a Run reports it. There is no Cancel.
@@ -448,21 +449,27 @@ fn remove_recent_scan_root(app: AppHandle, scan_root: PathBuf) -> Result<(), Com
     core::remove_recent_scan_root(&recent_store(&app)?, &scan_root).map_err(CommandError::new)
 }
 
-fn latest_scan(latest: &Latest) -> Result<Arc<ScanResult>, CommandError> {
-    let scan = latest
+fn open_scan(scans: &Scans, scan_root: &Path) -> Result<Arc<ScanResult>, CommandError> {
+    let scan = scans
         .0
         .lock()
         .unwrap()
-        .as_ref()
+        .get(scan_root)
         .map(|s| Arc::clone(&s.scan));
     scan.ok_or_else(|| CommandError::new("Scan a folder first"))
 }
 
-fn without_copies(latest: &Latest) -> Result<ScanResult, CommandError> {
+/// Its scan, duplicates and Plan are dropped once the UI is done with them.
+#[tauri::command]
+fn end_scan(scans: State<'_, Scans>, scan_root: PathBuf) {
+    scans.0.lock().unwrap().remove(&scan_root);
+}
+
+fn without_copies(scans: &Scans, scan_root: &Path) -> Result<ScanResult, CommandError> {
     let (scan, duplicates) = {
-        let guard = latest.0.lock().unwrap();
+        let guard = scans.0.lock().unwrap();
         let scanned = guard
-            .as_ref()
+            .get(scan_root)
             .ok_or_else(|| CommandError::new("Scan a folder first"))?;
         (Arc::clone(&scanned.scan), scanned.duplicates.clone())
     };
@@ -554,11 +561,12 @@ fn rule_overlaps(rules: Vec<core::Rule>) -> Vec<Option<usize>> {
 #[tauri::command]
 async fn rule_folders(
     app: AppHandle,
-    latest: State<'_, Latest>,
+    scans: State<'_, Scans>,
     models: State<'_, Arc<GroupingModels>>,
+    scan_root: PathBuf,
 ) -> Result<Grouping, CommandError> {
     let rules = read_config(&app)?.config.rules;
-    let scan = without_copies(&latest)?;
+    let scan = without_copies(&scans, &scan_root)?;
     // Their files wait for the models, if they're installed.
     let by_meaning = models.installed();
     // Finding the existing folders the Rules' folders match reads the disk.
@@ -570,21 +578,25 @@ async fn rule_folders(
 #[tauri::command]
 async fn analyse_loose_files(
     app: AppHandle,
-    latest: State<'_, Latest>,
+    scans: State<'_, Scans>,
     analysing: State<'_, Analysing>,
     models: State<'_, Arc<GroupingModels>>,
+    scan_root: PathBuf,
     read: bool,
     on_progress: Channel<grouping::Progress>,
 ) -> Result<AnalysisResult, CommandError> {
-    // Set first, so a Cancel or Stop that comes in while starting isn't lost.
+    // Set first, so a Cancel that comes in while starting isn't lost.
     let cancel = Arc::new(AtomicBool::new(false));
-    *analysing.cancel.lock().unwrap() = Arc::clone(&cancel);
+    analysing
+        .0
+        .lock()
+        .unwrap()
+        .insert(scan_root.clone(), Arc::clone(&cancel));
     let stop = Arc::new(AtomicBool::new(!read));
-    *analysing.stop.lock().unwrap() = Arc::clone(&stop);
     let config = read_config(&app)?.config;
     let settings = config.grouping;
     let rules = config.rules;
-    let scan = without_copies(&latest)?;
+    let scan = without_copies(&scans, &scan_root)?;
     // Without the Grouping Models, only the Rules sort files.
     if !models.installed() {
         return Ok(AnalysisResult {
@@ -625,12 +637,17 @@ async fn analyse_loose_files(
 #[tauri::command]
 async fn files_to_read(
     app: AppHandle,
-    latest: State<'_, Latest>,
+    scans: State<'_, Scans>,
     analysing: State<'_, Analysing>,
     models: State<'_, Arc<GroupingModels>>,
+    scan_root: PathBuf,
 ) -> Result<usize, CommandError> {
     let cancel = Arc::new(AtomicBool::new(false));
-    *analysing.cancel.lock().unwrap() = Arc::clone(&cancel);
+    analysing
+        .0
+        .lock()
+        .unwrap()
+        .insert(scan_root.clone(), Arc::clone(&cancel));
     if !models.installed() {
         return Ok(0);
     }
@@ -638,7 +655,7 @@ async fn files_to_read(
     let (llm, embedding) = models
         .files(config.describing_model.as_deref())
         .map_err(CommandError::new)?;
-    let scan = without_copies(&latest)?;
+    let scan = without_copies(&scans, &scan_root)?;
     let store = CardStore::open(app_data_path(&app, CARDS_FOLDER_NAME)?);
     blocking(move || {
         // Never loaded: only their names are needed, to find the stored cards.
@@ -657,12 +674,10 @@ async fn files_to_read(
 }
 
 #[tauri::command]
-fn cancel_analysis(analysing: State<'_, Analysing>) {
-    analysing
-        .cancel
-        .lock()
-        .unwrap()
-        .store(true, Ordering::Relaxed);
+fn cancel_analysis(analysing: State<'_, Analysing>, scan_root: PathBuf) {
+    if let Some(cancel) = analysing.0.lock().unwrap().get(&scan_root) {
+        cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Traces of earlier analyses go too.
@@ -679,27 +694,29 @@ fn clear_cards(folder: PathBuf) -> std::io::Result<()> {
 /// Kept for `run_plan`: each pane's approval is built just before it runs.
 #[tauri::command]
 async fn build_review_plan(
-    latest: State<'_, Latest>,
+    scans: State<'_, Scans>,
+    scan_root: PathBuf,
     duplicates: Vec<DuplicateChoice>,
     folders: Vec<SuggestedFolderChoice>,
 ) -> Result<Plan, CommandError> {
-    let scan = latest_scan(&latest)?;
+    let scan = open_scan(&scans, &scan_root)?;
     let planned = Arc::clone(&scan);
     // Finding names already taken, and emptied folders, reads the disk.
     let plan =
         blocking(move || core::build_review_plan(&planned, &SystemTrash, &duplicates, &folders))
             .await?;
-    keep_plan(&latest, &scan, &plan);
+    keep_plan(&scans, &scan_root, &scan, &plan);
     Ok(plan)
 }
 
 /// Kept for `run_plan`, like a review Plan.
 #[tauri::command]
 async fn build_emptied_folders_plan(
-    latest: State<'_, Latest>,
+    scans: State<'_, Scans>,
+    scan_root: PathBuf,
     folders: Vec<PathBuf>,
 ) -> Result<Plan, CommandError> {
-    let scan = latest_scan(&latest)?;
+    let scan = open_scan(&scans, &scan_root)?;
     let planned = Arc::clone(&scan);
     // Whether each is still empty reads the disk.
     let plan = blocking(move || {
@@ -710,27 +727,32 @@ async fn build_emptied_folders_plan(
         ))
     })
     .await?;
-    keep_plan(&latest, &scan, &plan);
+    keep_plan(&scans, &scan_root, &scan, &plan);
     Ok(plan)
 }
 
 /// Kept only if no newer scan came in while planning.
-fn keep_plan(latest: &Latest, scan: &Arc<ScanResult>, plan: &Plan) {
-    if let Some(scanned) = latest
+fn keep_plan(scans: &Scans, scan_root: &Path, scan: &Arc<ScanResult>, plan: &Plan) {
+    if let Some(scanned) = scans
         .0
         .lock()
         .unwrap()
-        .as_mut()
+        .get_mut(scan_root)
         .filter(|s| Arc::ptr_eq(&s.scan, scan))
     {
         scanned.plan = Some(plan.clone());
     }
 }
 
-/// Only a file of the latest scan, so the UI can't open just any path.
+/// Only a file of its Scan, so the UI can't open just any path.
 #[tauri::command]
-fn open_file(app: AppHandle, latest: State<'_, Latest>, path: PathBuf) -> Result<(), CommandError> {
-    if !latest_scan(&latest)?
+fn open_file(
+    app: AppHandle,
+    scans: State<'_, Scans>,
+    scan_root: PathBuf,
+    path: PathBuf,
+) -> Result<(), CommandError> {
+    if !open_scan(&scans, &scan_root)?
         .entries
         .iter()
         .any(|entry| entry.path == path)
@@ -895,7 +917,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .manage(Latest::default())
+        .manage(Scans::default())
         .manage(Analysing::default())
         .manage(Scanning::default())
         .manage(Running::default())
@@ -926,6 +948,7 @@ pub fn run() {
             scan,
             find_duplicates,
             cancel_scan,
+            end_scan,
             cancel_run,
             run_plan,
             undo,

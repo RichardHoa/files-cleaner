@@ -86,11 +86,11 @@ export function sessions(ctx, result) {
     approve(pane);
   });
 
-  /** The menu bar too, as it must be greyed out while a Session runs. */
+  /** The menu bar and the Scan's stage too, as both follow what runs. */
   function drawHeader() {
     refreshMenu();
+    ctx.reportStage();
     const pane = paneOf(view.current);
-    back.disabled = view.running;
     run.classList.replace("stop", "primary");
     run.title = "";
     if (view.running && pane === runningPane) return stop.draw(run);
@@ -122,11 +122,12 @@ export function sessions(ctx, result) {
     runningPane = pane;
     stop.start();
     ctx.redraw.pane();
+    ctx.reportStage();
     let plan = null;
     const summary = await busy(status, [], "Planning…", async () => {
-      plan = pane === "emptied" ? await buildEmptiedFoldersPlan(approval.emptied) : await buildReviewPlan(approval.duplicates, approval.folders);
+      plan = pane === "emptied" ? await buildEmptiedFoldersPlan(ctx.scanRoot, approval.emptied) : await buildReviewPlan(ctx.scanRoot, approval.duplicates, approval.folders);
       if (stop.asked) return NOT_STARTED;
-      return runPlan(approvedIds(plan, pane), showRunProgress(status, words));
+      return runPlan(ctx.scanRoot, approvedIds(plan, pane), stop.runId, showRunProgress(status, words));
     });
     // When the Run's `Summary` isn't `cancelled`, the Stop came too late.
     const tooLate = stop.asked;
@@ -148,7 +149,11 @@ export function sessions(ctx, result) {
     view.running = false;
     runningPane = null;
     if (summary?.sessionId && !summary.cancelled && state.nothingLeft()) {
-      return nav.session(summary.sessionId, null, { summary, action: "run", done: words.done, tooLate });
+      const shown = ctx.scan.shown();
+      ctx.scan.end();
+      // Left meanwhile: the user is elsewhere, and History has the Session.
+      if (shown) nav.session(summary.sessionId, null, { summary, action: "run", done: words.done, tooLate });
+      return;
     }
     showStillListed();
   }
@@ -162,7 +167,7 @@ export function sessions(ctx, result) {
     const folders = [...new Set([...state.emptied.map((op) => op.source), ...emptiedByMove])];
     if (folders.length === 0) return;
     try {
-      const emptied = await buildEmptiedFoldersPlan(folders);
+      const emptied = await buildEmptiedFoldersPlan(ctx.scanRoot, folders);
       state.setEmptied(emptied.operations.filter((op) => op.reason.type === "emptiedFolder"));
     } catch {
       // The Emptied Folders stay as they were; the folders can still be trashed from Finder.
@@ -183,7 +188,10 @@ export function sessions(ctx, result) {
     ctx.show(state.emptied.length > 0 ? "emptied" : (state.choices[0] ?? "left"));
   }
 
-  return { node, drawHeader, status };
+  /** For the Scan's stage, as "Moving files…". */
+  const runningText = () => `${WORDS[runningPane].verb} files…`;
+
+  return { node, drawHeader, status, runningText };
 }
 
 // One quiet line: what was left out matters only to some.

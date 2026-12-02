@@ -43,13 +43,13 @@ Dependencies only point down. `core` knows nothing of Tauri or `grouping`; `grou
 
 ### `files-cleaner/src` (UI)
 
-`main.js` shows one screen at a time; each screen under `screens/` exports `render(root, nav, ...args)` and builds its own DOM. `shared/api.js` is the only place that calls Tauri: one function per command. Its `stepFlow` holds the scan → duplicates → review order, given its commands so it can be tested. `shared/menus.js` keeps the native menus in step with the screen shown: it works out what applies and each shortcut as the OS writes it, sends that to the backend and runs what's clicked. No JS file under 100 lines: small pieces live in the file that uses them. `tests/setup.js` stands in for the webview so any of these files can be imported in a test.
+`main.js` shows one screen at a time and keeps the open Scans, each with its Review and stage, so their work goes on while another screen shows; each screen under `screens/` exports `render(root, nav, ...args)` and builds its own DOM. `shared/api.js` is the only place that calls Tauri: one function per command. Its `stepFlow` holds the scan → duplicates → review order, given its commands so it can be tested. `shared/menus.js` keeps the native menus in step with the screen shown: it works out what applies and each shortcut as the OS writes it, sends that to the backend and runs what's clicked. No JS file under 100 lines: small pieces live in the file that uses them. `tests/setup.js` stands in for the webview so any of these files can be imported in a test.
 
 **Architecture Invariant:** the UI holds no file-system logic. It only shows what the core returns and sends back the user's choices.
 
 ### `src-tauri/src` (shell)
 
-- `lib.rs`: every Tauri command. Each finds the app's paths (config, Sessions folder, models folder), calls `core` or `grouping`, and serialises the result. It also keeps the latest scan, Duplicate Groups and Plan in memory, so the UI never sends them back.
+- `lib.rs`: every Tauri command. Each finds the app's paths (config, Sessions folder, models folder), calls `core` or `grouping`, and serialises the result. It also keeps each open Scan's scan, Duplicate Groups and Plan in memory, by Scan Root, so the UI never sends them back.
 - `menu.rs`: the native menu bar, the same on every OS, and the native right-click menus. The UI says which items apply and describes each right-click menu; clicks come back to it as events.
 - `models.rs`: downloading, pausing and removing the Grouping Models, each pinned by SHA-256.
 - `downloads.rs`: the app's **only** network code.

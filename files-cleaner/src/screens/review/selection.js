@@ -157,7 +157,7 @@ export function selection(ctx) {
     draw();
   }
 
-  const openFiles = (paths) => openEach(paths, openFile).catch((error) => showStatus(status, describeError(error), true));
+  const openFiles = (paths) => openEach(paths, (path) => openFile(ctx.scanRoot, path)).catch((error) => showStatus(status, describeError(error), true));
   const showError = (error) => showStatus(status, describeError(error), true);
 
   function selectable(row, path) {

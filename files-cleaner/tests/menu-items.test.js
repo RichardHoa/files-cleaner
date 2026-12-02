@@ -43,7 +43,7 @@ test("the menu bar enables only what the screen offers, runs it by id, and leave
     moveTo: [{ label: "Photos", action: () => ran.push("photos") }],
   };
   const bar = menuBar(items, { selectText: () => ran.push("selectText") });
-  assert.deepEqual(bar.state, { enabled: ["newScan", "selectAll", "trash"], recent: [], moveTo: ["Photos"], mergeInto: [] });
+  assert.deepEqual(bar.state, { enabled: ["newScan", "selectAll", "trash"], recent: [], scans: [], moveTo: ["Photos"], mergeInto: [] });
   bar.run("moveTo:0");
   bar.run("trash");
   bar.run("rename");

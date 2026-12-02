@@ -1,18 +1,18 @@
 // Read in the background, as it is slow; the Rules' folders need no reading, so they show at once.
-// A long read asks first.
+// A long read asks first, and only one Scan reads at a time.
 import {
   analyseLooseFiles,
-  answerNotifications,
+  askToStart,
   cancelAnalysis,
   describeError,
   filesToRead,
   groupingModelsStatus,
   loadConfig,
-  notifications,
   notifyInBackground,
   readingPace,
   ruleFolders,
   saveReadingPace,
+  whileRunning,
 } from "../../shared/api.js";
 import { el, progressBar, showStatus } from "../../shared/dom.js";
 import { count, plural } from "../../shared/format.js";
@@ -31,10 +31,32 @@ const describeAnalysisProgress = ({ finished, total, current, phase }) =>
     placing: () => `Finding folders for files left out: ${count(finished)} of ${count(total)}…\n${current}`,
   })[phase]();
 
-/** Rounded roughly: only used for times over 10 minutes. */
-function aboutTime(seconds) {
-  const minutes = Math.round(seconds / 60);
-  return minutes < 90 ? `about ${minutes} min` : `about ${Math.round(minutes / 60)} h`;
+// Two readings would load the Grouping Models twice, and each would take longer than waiting (ADR 0015).
+const line = [];
+
+/** `turn` resolves on this one's turn, or once it has left the line. */
+function joinLine() {
+  let entry;
+  const turn = new Promise((resolve) => (entry = { resolve }));
+  line.push(entry);
+  if (line.length === 1) entry.resolve();
+  return {
+    turn,
+    waiting: () => line.indexOf(entry) > 0,
+    leave() {
+      const index = line.indexOf(entry);
+      if (index < 0) return;
+      line.splice(index, 1);
+      entry.resolve();
+      if (index === 0) line[0]?.resolve();
+    },
+  };
+}
+
+/** Rounded roughly: it is only a guess. */
+function roughTime(seconds) {
+  const minutes = Math.max(1, Math.round(seconds / 60));
+  return minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`;
 }
 
 /** Counts down by itself each second, as progress only comes once per file. */
@@ -74,29 +96,6 @@ function estimateLine() {
   };
 }
 
-/** Asked only once: the answer is kept in the config. */
-function waitNote() {
-  const text = el("p", { className: "note" }, WAIT_TEXT);
-  const ask = el("p", { className: "notify-ask", hidden: true });
-  const answer = (wanted) => {
-    ask.hidden = true;
-    // Not saved, the question comes again next time.
-    answerNotifications(wanted).catch(() => {});
-  };
-  const yes = el("button", { type: "button", className: "small" }, "Notify me");
-  const no = el("button", { type: "button", className: "small" }, "Don't notify");
-  yes.addEventListener("click", () => answer(true));
-  no.addEventListener("click", () => answer(false));
-  ask.append(el("span", {}, "Notify you when the folders are ready?"), yes, no);
-  notifications()
-    .then((wanted) => {
-      ask.hidden = wanted !== null;
-    })
-    // The config can't be read: no question, and nothing is sent.
-    .catch(() => {});
-  return [text, ask];
-}
-
 export function reading(ctx) {
   const { state, view } = ctx;
   const footer = el("div");
@@ -104,11 +103,29 @@ export function reading(ctx) {
   // Stop reading throws away what was read: the files are then sorted as if never read.
   let reading = false;
   let stopping = false;
+  // Its place while waiting for another Scan's reading to end.
+  let queued = null;
+  let progressText = "Reading…";
+  // The Scan has ended: nothing is shown or sent any more.
+  let abandoned = false;
 
   function stop() {
     stopping = true;
     ctx.redraw.header();
-    cancelAnalysis().catch((error) => showStatus(ctx.sessions.status, describeError(error), true));
+    if (queued) return queued.leave();
+    cancelAnalysis(ctx.scanRoot).catch((error) => showStatus(ctx.sessions.status, describeError(error), true));
+  }
+
+  ctx.scan.onAbandon(() => {
+    abandoned = true;
+    if (queued) queued.leave();
+    else if (reading) cancelAnalysis(ctx.scanRoot).catch(() => {});
+  });
+
+  /** Null once nothing is read. */
+  function stage() {
+    if (queued?.waiting()) return { stage: "waiting", text: "Waiting to read…" };
+    return reading ? { stage: "reading", text: progressText } : null;
   }
 
   /** True if the reading was stopped, which then sorts the files without it. */
@@ -129,26 +146,44 @@ export function reading(ctx) {
 
   /** In the background, so the rest of the Plan can be reviewed meanwhile. */
   async function analyse() {
+    const place = joinLine();
+    reading = true;
+    progressText = "Reading…";
+    if (place.waiting()) {
+      queued = place;
+      waitFor("reading", [el("p", { className: "status" }, "Waiting to read…")]);
+      ctx.reportStage();
+      // Counted as running, so Forget all files waits for it.
+      await whileRunning(place.turn);
+      queued = null;
+    }
+    if (abandoned || stopping) {
+      place.leave();
+      reading = false;
+      if (!abandoned) stopped();
+      return;
+    }
     const progress = el("p", { className: "status" }, "Reading the files…");
     const bar = progressBar();
     const estimate = estimateLine();
-    reading = true;
-    waitFor("reading", [progress, bar.node, estimate.node, ...waitNote()]);
+    waitFor("reading", [progress, bar.node, estimate.node, el("p", { className: "note" }, WAIT_TEXT)]);
     try {
       // Not shown, the Rules' folders come with the rest.
-      const ruled = await ruleFolders().catch(() => null);
+      const ruled = await ruleFolders(ctx.scanRoot).catch(() => null);
       if (ruled?.folders.length > 0 && !stopping) {
         state.showRuled(ruled);
         showFolders(state.choices);
       }
       // A Stop sent before the reading began can't reach it, so it is sent again once it has.
       let stopResent = false;
-      const analysis = await analyseLooseFiles((update) => {
-        if (stopping && !stopResent) {
+      const analysis = await analyseLooseFiles(ctx.scanRoot, (update) => {
+        if ((stopping || abandoned) && !stopResent) {
           stopResent = true;
-          cancelAnalysis().catch(() => {});
+          cancelAnalysis(ctx.scanRoot).catch(() => {});
         }
-        if (stopping) return;
+        if (stopping || abandoned) return;
+        if (update.phase === "reading") progressText = `Reading ${count(update.finished)} of ${count(update.total)}`;
+        ctx.reportStage();
         showStatus(progress, describeAnalysisProgress(update));
         // Nothing is read while the models load, so there is nothing to measure.
         bar.set(update.finished, update.phase === "loading" ? 0 : update.total);
@@ -157,17 +192,18 @@ export function reading(ctx) {
       });
       reading = false;
       // It may have finished before the Stop reached it.
-      if (stopped()) return;
+      if (abandoned || stopped()) return;
       estimate.save();
       notifyInBackground(`Folders are ready for ${ctx.rootName}`).catch(() => {});
       ready(analysis);
     } catch (error) {
       reading = false;
-      if (stopped()) return;
+      if (abandoned || stopped()) return;
       notifyInBackground(`Couldn't finish reading ${ctx.rootName}`).catch(() => {});
       waitFor("failed", [warningBlock(describeError(error))]);
     } finally {
       estimate.stop();
+      place.leave();
     }
   }
 
@@ -183,7 +219,7 @@ export function reading(ctx) {
     showFolders(added);
   }
 
-  /** Over 10 minutes of reading should be the user's own decision. */
+  /** Over 5 minutes of reading should be the user's own decision. */
   async function readOrAsk() {
     reading = true;
     waitFor("reading", [el("p", { className: "status" }, "Checking which files were read before…")]);
@@ -191,9 +227,7 @@ export function reading(ctx) {
     let average;
     // Both while `reading`, so a Stop meanwhile doesn't leave the reading to start.
     try {
-      toRead = await filesToRead();
-      // No history to go by: the first guess.
-      average = await readingPace().catch(() => null);
+      ({ toRead, average } = await readingLoad(ctx.scanRoot));
     } catch (error) {
       reading = false;
       if (stopped()) return;
@@ -202,28 +236,33 @@ export function reading(ctx) {
     reading = false;
     if (stopped()) return;
     if (!readingNeedsAsking({ average, toRead })) return analyse();
-    const read = el("button", { type: "button", className: "primary" }, "Read");
-    const skip = el("button", { type: "button" }, "Don't read");
-    read.addEventListener("click", () => analyse());
-    skip.addEventListener("click", () => groupWithoutReading());
-    const time = aboutTime(readingTime({ average, toRead }));
-    waitFor("ask", [el("p", {}, `Reading ${plural(toRead, "file")} takes ${time} on this ${COMPUTER}`), el("div", { className: "actions" }, read, skip)]);
+    waitFor("ask", []);
+    const time = roughTime(readingTime({ average, toRead }));
+    const start = await askToStart(`Suggest folders for ${ctx.rootName}?`, `About ${time}. You can keep using the app.`).catch(() => false);
+    if (abandoned) return;
+    if (start) analyse();
+    else groupWithoutReading();
   }
 
   async function groupWithoutReading() {
+    // Its Scan Root may be scanned again by now, and the new Scan's reading must be left alone.
+    if (abandoned) return;
     waitFor("reading", [el("p", { className: "status" }, "Sorting the files…")]);
     try {
-      const analysis = await analyseLooseFiles(() => {}, { read: false });
-      ready(analysis);
-      const read = el("button", { type: "button", className: "small" }, "Read files");
-      read.addEventListener("click", () => {
-        footer.replaceChildren();
-        analyse();
-      });
-      footer.replaceChildren(el("p", { className: "note" }, "Files not read. ", read));
+      ready(await analyseLooseFiles(ctx.scanRoot, () => {}, { read: false }));
     } catch (error) {
-      waitFor("failed", [warningBlock(describeError(error))]);
+      return waitFor("failed", [warningBlock(describeError(error))]);
     }
+    // Counted again, as the files read before a Stop aren't read twice.
+    const seconds = await readingLoad(ctx.scanRoot)
+      .then(readingTime)
+      .catch(() => null);
+    const read = el("button", { type: "button", className: "primary" }, seconds == null ? "Start reading" : `Start reading (about ${roughTime(seconds)})`);
+    read.addEventListener("click", () => {
+      footer.replaceChildren();
+      analyse();
+    });
+    footer.replaceChildren(el("p", { className: "note" }, "Grouped by file type, name and date. ", read));
   }
 
   /** Without the models, Rules alone can still sort files. */
@@ -233,7 +272,7 @@ export function reading(ctx) {
       if (models.state === "installed") readOrAsk();
       else if ((await loadConfig()).config.rules.some((rule) => rule.enabled)) {
         // Nothing is read: the Rules' folders come back at once.
-        ready(await analyseLooseFiles(() => {}));
+        ready(await analyseLooseFiles(ctx.scanRoot, () => {}));
         footer.replaceChildren(el("p", { className: "note" }, "Sorted by your Rules only."));
       } else {
         waitFor("offer", [groupingModelsPanel(readOrAsk)]);
@@ -243,7 +282,7 @@ export function reading(ctx) {
     }
   }
 
-  return { waiting: () => waiting, footer, start, stop, stoppable: () => reading, stopping: () => stopping };
+  return { waiting: () => waiting, footer, start, stop, stage, stoppable: () => reading, stopping: () => stopping };
 }
 
 // Seconds per file is a run's whole time over the files it read, so loading the models and the last
@@ -252,7 +291,7 @@ export function reading(ctx) {
 const FIRST_GUESS = 4;
 /** In files. Before this many, this run's own pace isn't blended in. */
 const SETTLED = 5;
-const LONG_READ = 10 * 60;
+const LONG_READ = 5 * 60;
 
 /**
  * The stored average weighs as much as the first few files, so the estimate doesn't jump. It
@@ -262,6 +301,11 @@ export function readingEstimate({ average, total, finished, elapsed }) {
   const stored = average ?? FIRST_GUESS;
   const perFile = finished < SETTLED ? stored : (stored * SETTLED + elapsed) / (SETTLED + finished);
   return { perFile, left: Math.max(0, perFile * total - elapsed) };
+}
+
+async function readingLoad(scanRoot) {
+  // No history to go by: the first guess.
+  return { toRead: await filesToRead(scanRoot), average: await readingPace().catch(() => null) };
 }
 
 export function readingTime({ average, toRead }) {

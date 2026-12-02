@@ -13,14 +13,10 @@ import { FILES_SHOWN, selection } from "./selection.js";
 import { sessions } from "./sessions.js";
 import { sidebar } from "./sidebar.js";
 
-export async function render(root, appNav, result, duplicateGroups) {
-  // Once the whole Plan has run, going back would show a Plan that no longer applies. Back keeps
-  // it, so the View menu's Review can return to it.
-  const nav = {
-    ...appNav,
-    back: () => appNav.home(),
-    session: (...args) => (appNav.leaveReview(), appNav.session(...args)),
-  };
+/** `scan` is its open Scan's control, from the app. */
+export async function render(root, appNav, result, duplicateGroups, scan) {
+  // Back keeps the Scan going, so Home and View › Scans can return to it.
+  const nav = { ...appNav, back: () => appNav.home() };
   const state = new ReviewState(result, duplicateGroups, pathSeparator);
   const view = {
     // "duplicates", "folders" (until they're ready), "left", "emptied", "picked" (several folders
@@ -57,11 +53,14 @@ export async function render(root, appNav, result, duplicateGroups) {
   /** Parts add their own functions below, which is how they reach one another. */
   const ctx = {
     nav,
+    scan,
+    scanRoot: result.root,
     state,
     view,
     rootName: splitPath(result.root, pathSeparator).name,
     pane: el("section", { className: "folder-pane" }),
     show,
+    reportStage,
     redraw: {
       pane: drawPane,
       sidebar: () => ctx.sidebar.draw(),
@@ -87,9 +86,9 @@ export async function render(root, appNav, result, duplicateGroups) {
     ctx.selection.draw();
   });
 
-  /** While a Session runs, nothing that changes the Plan or leaves the screen applies. */
+  /** While a Session runs, nothing that changes the Plan applies; leaving it to run does. */
   function menuItems() {
-    if (view.running) return { newScan: null, recent: [], rules: null, history: null, settings: null };
+    if (view.running) return { selectAll: null, trash: null, rename: null, moveTo: [], mergeInto: [] };
     return { ...ctx.selection.menuItems(), ...ctx.sidebar.menuItems() };
   }
 
@@ -115,6 +114,13 @@ export async function render(root, appNav, result, duplicateGroups) {
     }
     if (focused && !focused.disabled) focused.focus();
     else if (focusedPath) ctx.pane.querySelector(`[data-path="${CSS.escape(focusedPath)}"]`)?.focus();
+  }
+
+  function reportStage() {
+    if (view.running) return scan.stage("running", ctx.sessions.runningText());
+    const reading = ctx.reading.stage();
+    if (reading) return scan.stage(reading.stage, reading.text);
+    scan.stage("ready", "Ready to review");
   }
 
   function changed() {

@@ -8,12 +8,11 @@ use tauri::{AppHandle, Emitter, Manager, Window};
 const CONTEXT_PREFIX: &str = "context:";
 
 /// Ids must match `MENU_BAR_ITEMS` in menu-items.js.
-const ITEMS: [(&str, &str); 9] = [
+const ITEMS: [(&str, &str); 8] = [
     ("newScan", "New Scan…"),
     ("selectAll", "Select All"),
     ("trash", "Trash"),
     ("rename", "Rename"),
-    ("review", "Review"),
     ("rules", "Rules"),
     ("history", "History"),
     ("settings", "Settings…"),
@@ -41,6 +40,7 @@ fn literal(text: &str) -> String {
 pub struct MenuBar {
     items: Vec<MenuItem<tauri::Wry>>,
     recent: Submenu<tauri::Wry>,
+    scans: Submenu<tauri::Wry>,
     move_to: Submenu<tauri::Wry>,
     merge_into: Submenu<tauri::Wry>,
 }
@@ -50,6 +50,7 @@ pub struct MenuBar {
 pub struct MenuState {
     enabled: Vec<String>,
     recent: Vec<String>,
+    scans: Vec<String>,
     move_to: Vec<String>,
     merge_into: Vec<String>,
 }
@@ -81,6 +82,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     let separator = || PredefinedMenuItem::separator(app);
 
     let recent = Submenu::with_id(app, "recent", "Scan Recent", false)?;
+    let scans = Submenu::with_id(app, "scans", "Scans", false)?;
     let move_to = Submenu::with_id(app, "moveTo", "Move To…", false)?;
     let merge_into = Submenu::with_id(app, "mergeInto", "Merge Into…", false)?;
 
@@ -113,7 +115,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
         "View",
         true,
         &[
-            item("review"),
+            &scans,
             item("rules"),
             item("history"),
             &separator()?,
@@ -163,6 +165,7 @@ pub fn install(app: &AppHandle) -> tauri::Result<()> {
     app.manage(MenuBar {
         items,
         recent,
+        scans,
         move_to,
         merge_into,
     });
@@ -187,6 +190,7 @@ pub fn set_menu_state(
         item.set_enabled(state.enabled.iter().any(|enabled| enabled == id))?;
     }
     fill(&app, &bar.recent, "recent", &state.recent)?;
+    fill(&app, &bar.scans, "scans", &state.scans)?;
     fill(&app, &bar.move_to, "moveTo", &state.move_to)?;
     fill(&app, &bar.merge_into, "mergeInto", &state.merge_into)
 }

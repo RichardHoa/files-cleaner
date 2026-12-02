@@ -1,40 +1,80 @@
-// Review is kept while another screen shows, so View › Review can go back to it unchanged.
+// Each open Scan's Review is kept while another screen shows, so Home and View › Scans can go back
+// to it unchanged, and its reading or Session goes on meanwhile.
 import * as history from "./screens/history/history.js";
 import * as home from "./screens/home/home.js";
 import * as review from "./screens/review/review.js";
 import * as rules from "./screens/rules/rules.js";
 import * as session from "./screens/session/session.js";
 import * as settings from "./screens/settings/settings.js";
-import { cancelAnalysis, findDuplicates, pathSeparator, recentScanRoots, scan } from "./shared/api.js";
+import { endScan, findDuplicates, pathSeparator, recentScanRoots, scan } from "./shared/api.js";
 import { splitPath, timeLeft } from "./shared/format.js";
 import { refreshMenu, screenMenu, setAppMenu, setScreenMenu } from "./shared/menus.js";
 import { showIntroduction, showIntroductionOnce } from "./shared/introduction.js";
 
 const root = document.querySelector("#app");
 
-// `{ nodes, menu }` of the Review screen, while it can be gone back to.
-let kept = null;
-let reviewShown = false;
+// By Scan Root: `{ root, name, stage, text, nodes, menu, abandon }`. `stage` is "scanning",
+// "waiting", "reading", "running" or "ready"; `text` says it to the user.
+const scans = new Map();
+const scanListeners = new Set();
+let shownScan = null;
+let shownScreen = null;
+
+function scansChanged() {
+  scanListeners.forEach((listener) => listener());
+  refreshMenu();
+}
 
 const nav = {
   /** `start` comes from the menu bar: `{ pick: true }` or `{ folder }`. */
   home: (start = null) => show(home, start),
+  /** Shown at once if the scan was started from the Home still shown, else kept for later. */
   review: (result, duplicates) => {
-    dropKeptReview();
-    show(review, result, duplicates);
-    reviewShown = true;
-    kept = { nodes: null, menu: null };
+    const scan = scans.get(result.root);
+    if (!scan) return;
+    const control = scanControl(scan);
+    if (shownScreen === home) {
+      show(review, result, duplicates, control);
+      shownScan = scan.root;
+      return;
+    }
+    const holder = document.createElement("div");
+    const menu = screenMenu();
+    review.render(holder, nav, result, duplicates, control);
+    scan.nodes = [...holder.childNodes];
+    scan.menu = screenMenu();
+    setScreenMenu(menu);
   },
-  backToReview: () => {
-    if (!kept || reviewShown) return;
-    root.replaceChildren(...kept.nodes);
-    reviewShown = true;
-    setScreenMenu(kept.menu);
+  openScan: (scanRoot) => {
+    const scan = scans.get(scanRoot);
+    if (!scan?.nodes || shownScan === scanRoot) return;
+    keepShownScan();
+    shownScreen = review;
+    shownScan = scanRoot;
+    root.replaceChildren(...scan.nodes);
+    setScreenMenu(scan.menu);
+    window.scrollTo(0, 0);
+    showRecent();
   },
-  leaveReview: () => {
-    kept = null;
-    reviewShown = false;
+  /** `[{ root, name, stage, text }]`, oldest first. */
+  scans: () => [...scans.values()].map(({ root: scanRoot, name, stage, text }) => ({ root: scanRoot, name, stage, text })),
+  /** Returns a function that stops listening. */
+  onScansChange: (listener) => {
+    scanListeners.add(listener);
+    return () => scanListeners.delete(listener);
   },
+  scanStarted: (scanRoot) => {
+    endOpenScan(scanRoot, { replaced: true });
+    scans.set(scanRoot, { root: scanRoot, name: splitPath(scanRoot, pathSeparator).name, stage: "scanning", text: "Scanning…" });
+    scansChanged();
+  },
+  scanStage: (scanRoot, stage, text) => {
+    const scan = scans.get(scanRoot);
+    if (!scan || (scan.stage === stage && scan.text === text)) return;
+    Object.assign(scan, { stage, text });
+    scansChanged();
+  },
+  endScan: (scanRoot) => endOpenScan(scanRoot),
   history: (page) => show(history, page),
   /** `from` is the History page to go Back to; `result` an action's `{ summary, action, done }`. */
   session: (sessionId, from = null, result = null) => show(session, sessionId, from, result),
@@ -43,22 +83,46 @@ const nav = {
   rules: (from = "home") => show(rules, from),
   /** After Forget all files, nothing shown may still name the user's files. */
   forgotten: () => {
-    dropKeptReview();
+    [...scans.keys()].forEach((scanRoot) => endOpenScan(scanRoot));
     showRecent();
   },
 };
-// A new scan ends the Review kept, and the reading it may still be doing.
-nav.steps = stepFlow({ findDuplicates, scan: (...args) => (dropKeptReview(), scan(...args)) }, nav);
+nav.steps = stepFlow({ findDuplicates, scan }, nav);
 
-/** Its reading would otherwise go on unseen. */
-function dropKeptReview() {
-  if (kept && !reviewShown) cancelAnalysis().catch(() => {});
-  nav.leaveReview();
+/** What a Review uses to say how its Scan is going, and to end it. */
+function scanControl(scan) {
+  return {
+    stage: (stage, text) => nav.scanStage(scan.root, stage, text),
+    end: () => endOpenScan(scan.root),
+    shown: () => shownScan === scan.root,
+    /** Called when the Scan ends while its reading may still go on. */
+    onAbandon: (abandon) => (scan.abandon = abandon),
+  };
+}
+
+/** A replaced Scan's scan is replaced by the new one, so it isn't let go. */
+function endOpenScan(scanRoot, { replaced = false } = {}) {
+  const scan = scans.get(scanRoot);
+  if (!scan) return;
+  scans.delete(scanRoot);
+  scan.abandon?.();
+  if (!replaced) endScan(scanRoot).catch(() => {});
+  if (shownScan === scanRoot) shownScan = null;
+  scansChanged();
+}
+
+function keepShownScan() {
+  const scan = scans.get(shownScan);
+  if (scan) {
+    scan.nodes = [...root.childNodes];
+    scan.menu = screenMenu();
+  }
+  shownScan = null;
 }
 
 function show(screen, ...args) {
-  if (reviewShown) kept = { nodes: [...root.childNodes], menu: screenMenu() };
-  reviewShown = false;
+  keepShownScan();
+  shownScreen = screen;
   setScreenMenu(null);
   root.replaceChildren();
   window.scrollTo(0, 0);
@@ -80,7 +144,11 @@ async function showRecent() {
 setAppMenu(() => ({
   newScan: () => nav.home({ pick: true }),
   recent: recent.map(({ path }) => ({ label: splitPath(path, pathSeparator).name, action: () => nav.home({ folder: path }) })),
-  review: kept && !reviewShown ? nav.backToReview : null,
+  // A Scan still scanning has no Review yet: its progress is on Home.
+  scans: [...scans.values()].map((scan) => ({
+    label: `${scan.name} (${scan.text.toLowerCase()})`,
+    action: () => (scan.nodes ? nav.openScan(scan.root) : nav.home()),
+  })),
   rules: () => nav.rules(),
   history: () => nav.history(1),
   settings: () => nav.settings(),
@@ -95,16 +163,45 @@ if (root) {
 
 /** Given its commands, so the order can be tested. */
 
-export function stepFlow(api, nav, now = () => performance.now()) {
+export function stepFlow(api, nav, now = () => performance.now(), separator = pathSeparator) {
   return {
+    /**
+     * Two Scans never touch the same files. A Scan of the same folder is replaced, unless it is
+     * scanning or running a Session.
+     */
+    refusal(scanRoot) {
+      const open = scanInTheWay(nav.scans(), scanRoot, separator);
+      return open ? `${open.name} is already being scanned` : null;
+    },
     /** `cancelled()` is asked again at the end, as Cancel may come too late to stop the commands. */
     async scanFolder(scanRoot, onProgress, cancelled = () => false) {
-      const estimate = scanTimeLeft(now);
-      const result = await api.scan(scanRoot, () => onProgress(ESTIMATING));
-      const duplicates = await api.findDuplicates((progress) => onProgress(estimate(progress)));
-      if (!cancelled()) nav.review(result, duplicates);
+      const refused = this.refusal(scanRoot);
+      if (refused) throw { message: refused };
+      nav.scanStarted(scanRoot);
+      try {
+        const estimate = scanTimeLeft(now);
+        const result = await api.scan(scanRoot, () => onProgress(ESTIMATING));
+        const duplicates = await api.findDuplicates(scanRoot, (progress) => onProgress(estimate(progress)));
+        if (cancelled()) nav.endScan(scanRoot);
+        else nav.review(result, duplicates);
+      } catch (error) {
+        nav.endScan(scanRoot);
+        throw error;
+      }
     },
   };
+}
+
+const BUSY = new Set(["scanning", "running"]);
+
+export function scanInTheWay(open, scanRoot, separator) {
+  const within = (path, folder) => path === folder || path.startsWith(folder.endsWith(separator) ? folder : folder + separator);
+  return (
+    open.find((scan) => {
+      if (scan.root === scanRoot) return BUSY.has(scan.stage);
+      return within(scanRoot, scan.root) || within(scan.root, scanRoot);
+    }) ?? null
+  );
 }
 
 // The walk has no total to measure against, so only the duplicate search is estimated.

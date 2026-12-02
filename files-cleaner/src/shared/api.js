@@ -35,6 +35,9 @@ function tracked(promise) {
 
 export const somethingRunning = () => running > 0;
 
+/** For waits that hold work up, such as a Scan waiting to read. */
+export const whileRunning = tracked;
+
 /** Returns a function that stops listening. */
 export function onRunningChange(listener) {
   runningListeners.add(listener);
@@ -56,27 +59,32 @@ export function scan(scanRoot, onProgress) {
 export const cancelScan = () => invoke("cancel_scan", { scanId });
 
 /** "comparing" progress counts files, "checking" counts bytes. */
-export function findDuplicates(onProgress) {
+export function findDuplicates(scanRoot, onProgress) {
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return tracked(invoke("find_duplicates", { onProgress: channel }));
+  return tracked(invoke("find_duplicates", { scanRoot, onProgress: channel }));
 }
+
+/** Its scan, duplicates and Plan are let go. */
+export const endScan = (scanRoot) => invoke("end_scan", { scanRoot });
 
 // These resolve to a `Summary`, whose `sessionId` is null after a Run that did nothing.
 
 // Like `scanId`.
-let runId = Date.now();
+let lastRunId = Date.now();
+
+/** For `cancelRun`, before the Run starts, as Scans run Sessions side by side. */
+export const newRunId = () => ++lastRunId;
 
 /** A cancelled Run resolves to the put-back's `Summary`, with `cancelled` set. */
-export function runPlan(approved, onProgress) {
-  runId += 1;
+export function runPlan(scanRoot, approved, runId, onProgress) {
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return tracked(invoke("run_plan", { approved, runId, onProgress: channel }));
+  return tracked(invoke("run_plan", { scanRoot, approved, runId, onProgress: channel }));
 }
 
 /** False once the Run has finished: too late to put anything back. */
-export const cancelRun = () => invoke("cancel_run", { runId });
+export const cancelRun = (runId) => invoke("cancel_run", { runId });
 
 /** All of them if `operationIds` is null. Progress comes as a Run's does. */
 export function undo(sessionId, operationIds, onProgress) {
@@ -141,22 +149,22 @@ export const saveOnboarding = (state) => invoke("save_onboarding", { onboarding:
 // `basis` is "topic", "kind", "existing" or "rule".
 
 /** No model runs, so these can be shown while the rest are read. */
-export const ruleFolders = () => invoke("rule_folders");
+export const ruleFolders = (scanRoot) => invoke("rule_folders", { scanRoot });
 
 export const ruleOverlaps = (rules) => invoke("rule_overlaps", { rules });
 
 /** Without `read`, it groups as if stopped at once. Rejects once `cancelAnalysis` stops it. */
-export function analyseLooseFiles(onProgress, { read = true } = {}) {
+export function analyseLooseFiles(scanRoot, onProgress, { read = true } = {}) {
   const channel = new Channel();
   channel.onmessage = onProgress;
-  return tracked(invoke("analyse_loose_files", { read, onProgress: channel }));
+  return tracked(invoke("analyse_loose_files", { scanRoot, read, onProgress: channel }));
 }
 
 /** 0 without the Grouping Models. Rejects once `cancelAnalysis` stops it. */
-export const filesToRead = () => tracked(invoke("files_to_read"));
+export const filesToRead = (scanRoot) => tracked(invoke("files_to_read", { scanRoot }));
 
 /** The files read so far aren't read again next time. */
-export const cancelAnalysis = () => invoke("cancel_analysis");
+export const cancelAnalysis = (scanRoot) => invoke("cancel_analysis", { scanRoot });
 
 export const clearGroupingCards = () => invoke("clear_grouping_cards");
 
@@ -165,10 +173,14 @@ export const readingPace = () => invoke("reading_pace");
 
 export const saveReadingPace = (secondsPerFile) => invoke("save_reading_pace", { secondsPerFile });
 
-/** Null until the user is asked. */
+/** Null until turned on or off. */
 export const notifications = async () => (await loadConfig()).config.notifications ?? null;
 
-export const answerNotifications = (wanted) => changeSetting("notifications", wanted);
+/** The plugin grants it on the desktop without asking: the OS asks the first time one is sent. */
+export async function allowNotifications() {
+  await changeSetting("notifications", true);
+  if ((await notification.requestPermission()) === "granted") notification.sendNotification({ title: "Notifications are on" });
+}
 
 /** Not while the app is focused: the user already sees it. */
 export async function notifyInBackground(title) {
@@ -180,10 +192,10 @@ export async function notifyInBackground(title) {
  * Rejects if a name can't be a folder name. A Trash has no destination: only the OS knows where
  * it lands.
  */
-export const buildReviewPlan = (duplicates, folders) => invoke("build_review_plan", { duplicates, folders });
+export const buildReviewPlan = (scanRoot, duplicates, folders) => tracked(invoke("build_review_plan", { scanRoot, duplicates, folders }));
 
 /** Only those still empty are planned. */
-export const buildEmptiedFoldersPlan = (folders) => invoke("build_emptied_folders_plan", { folders });
+export const buildEmptiedFoldersPlan = (scanRoot, folders) => tracked(invoke("build_emptied_folders_plan", { scanRoot, folders }));
 
 export const pickFolder = (title = "Pick a folder to clean") => dialog.open({ directory: true, multiple: false, title });
 
@@ -195,7 +207,7 @@ export const revealInFileManager = (path) => opener.revealItemInDir(path);
 
 export const openWebPage = (url) => opener.openUrl(url);
 
-export const openFile = (path) => invoke("open_file", { path });
+export const openFile = (scanRoot, path) => invoke("open_file", { scanRoot, path });
 
 export const openSessionFile = (sessionId, operationId) => invoke("open_session_file", { sessionId, operationId });
 
@@ -206,6 +218,8 @@ export const onMenuClick = (onClick) => events.listen("menu", (event) => onClick
 export const showContextMenu = (items) => invoke("show_context_menu", { items });
 
 export const onContextMenuChoice = (onChosen) => events.listen("context-menu", (event) => onChosen(event.payload));
+
+export const askToStart = (title, message) => dialog.ask(message, { title, okLabel: "Start", cancelLabel: "Not now", kind: "info" });
 
 export const askToConfirm = (question, okLabel) => dialog.ask(question, { okLabel, cancelLabel: "Cancel", kind: "info" });
 

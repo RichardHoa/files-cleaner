@@ -1,5 +1,5 @@
 // Declining the models here isn't final: the Suggested Folders step still offers them.
-import { describeError, downloadGroupingModels, groupingModelsStatus, onboarding, saveOnboarding } from "./api.js";
+import { allowNotifications, describeError, downloadGroupingModels, groupingModelsStatus, notifications, onboarding, saveOnboarding } from "./api.js";
 import { el, showStatus } from "./dom.js";
 import { formatSize } from "./format.js";
 import { groupingModelsDetails, thisComputer } from "./models-panel.js";
@@ -16,13 +16,15 @@ export async function showIntroduction() {
   } catch {
     // The Suggested Folders step still offers the models.
   }
+  // Can't be read: asked anyway, as allowing again changes nothing.
+  const notificationsOn = (await notifications().catch(() => null)) === true;
   // A download already started counts too: the Suggested Folders step shows its progress.
-  const cards = introductionCards(models?.state !== "notInstalled", models && formatSize(models.total), thisComputer());
+  const cards = introductionCards(models?.state !== "notInstalled", models && formatSize(models.total), thisComputer(), notificationsOn);
 
   let index = 0;
   const picture = el("div", { className: "intro-picture" });
   const text = el("p", { className: "intro-text" });
-  // Only the download card asks for something, so only it explains more.
+  // Only the download card explains more.
   const details = el("div", { className: "intro-details" });
   const dots = el("div", { className: "intro-dots", ariaHidden: "true" }, ...cards.map(() => el("span")));
   const error = el("p", { className: "status error" });
@@ -43,6 +45,7 @@ export async function showIntroduction() {
     index += step;
     draw();
   };
+  const next = () => (index === cards.length - 1 ? close() : go(1)());
 
   const download = async (event) => {
     const node = event.currentTarget;
@@ -50,12 +53,22 @@ export async function showIntroduction() {
     showStatus(error, "");
     try {
       await downloadGroupingModels();
-      close();
+      next();
     } catch (e) {
       // Too little space, say: the user can still choose "Not now".
       showStatus(error, describeError(e), true);
       node.disabled = false;
     }
+  };
+
+  const allow = async (event) => {
+    event.currentTarget.disabled = true;
+    try {
+      await allowNotifications();
+    } catch {
+      // Not saved: the Settings checkbox can still turn them on.
+    }
+    next();
   };
 
   function draw() {
@@ -69,7 +82,10 @@ export async function showIntroduction() {
     let primary;
     if (card.drawing === "download") {
       primary = button("Download", download, "primary");
-      buttons.replaceChildren(...back, button("Not now", close), primary);
+      buttons.replaceChildren(...back, button("Not now", next), primary);
+    } else if (card.drawing === "notify") {
+      primary = button("Allow", allow, "primary");
+      buttons.replaceChildren(...back, button("Not now", next), primary);
     } else if (index === cards.length - 1) {
       primary = button("Done", close, "primary");
       buttons.replaceChildren(...back, primary);
@@ -91,8 +107,8 @@ export async function showIntroduction() {
   draw();
 }
 
-/** Only the download card has `details`, as it asks for something. */
-export function introductionCards(modelsInstalled, modelsSize, computer = "computer") {
+/** Only the download card has `details`: the notification card's question says it all. */
+export function introductionCards(modelsInstalled, modelsSize, computer = "computer", notificationsOn = false) {
   const cards = [
     { drawing: "pick", text: "Pick a messy folder" },
     { drawing: "plan", text: "Check the Plan" },
@@ -106,6 +122,7 @@ export function introductionCards(modelsInstalled, modelsSize, computer = "compu
       details: groupingModelsDetails(modelsSize, computer),
     });
   }
+  if (!notificationsOn) cards.push({ drawing: "notify", text: "Get a notification when folders are ready?" });
   return cards;
 }
 
@@ -161,6 +178,11 @@ const DRAWINGS = {
   download: [
     ["M40 18h22l10 10v50H40z M62 18v10h10 M48 40h16 M48 50h16 M48 60h10"],
     ["M106 22v36 M94 46l12 12 12-12 M88 66v12h36V66"],
+  ],
+  notify: [
+    ["M80 24v8 M62 70V50a18 18 0 0 1 36 0v20l6 8H56z"],
+    ["M74 82a6 6 0 0 0 12 0"],
+    ["M110 40q6 10 0 20 M50 40q-6 10 0 20"],
   ],
 };
 

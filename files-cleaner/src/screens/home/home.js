@@ -17,6 +17,12 @@ import { noSessions, sessionList } from "../history/history.js";
 
 const LATEST_SESSIONS = 3;
 
+// The one scan under way, `{ root, line, cancelled }`, kept here as it outlives the Home that
+// started it: a Home shown again finds it.
+let current = null;
+// The Home shown, as its status line is where the scan reports.
+let shownHome = null;
+
 export function render(root, nav, start = null) {
   const badge = el("button", { type: "button", className: "config-badge" });
   const rulesButton = el("button", { type: "button", className: "config-badge", title: "How files are sorted at every scan" }, "Rules");
@@ -26,6 +32,7 @@ export function render(root, nav, start = null) {
   const status = el("p", { className: "status" });
   const stopButton = el("button", { type: "button", className: "stop" }, "Stop scanning");
   const scanActions = el("p", { hidden: true }, stopButton);
+  const openScans = el("div");
   const sessions = el("div");
   const seeAll = el("button", { type: "button", className: "link", hidden: true });
   seeAll.addEventListener("click", () => nav.history(1));
@@ -37,64 +44,96 @@ export function render(root, nav, start = null) {
     tiles,
     status,
     scanActions,
+    openScans,
     el("div", { className: "section-head" }, el("h2", {}, "Sessions"), seeAll),
     sessions,
   );
 
-  let scanning = false;
-  setScreenMenu(() => (scanning ? { newScan: null, recent: [] } : {}));
-  // Home stays as it was, with nothing kept.
-  let cancelled = false;
+  // Asking about a protected folder, before its scan starts.
+  let confirming = false;
+  const scanning = () => confirming || Boolean(current);
+  setScreenMenu(() => (scanning() ? { newScan: null, recent: [] } : {}));
   const cancel = () => {
-    if (cancelled) return;
-    cancelled = true;
-    stopButton.disabled = true;
-    stopButton.textContent = "Stopping…";
+    if (!current || current.cancelled) return;
+    current.cancelled = true;
+    drawScanning();
     cancelScan().catch((error) => showWarning(status, describeError(error)));
   };
   stopButton.addEventListener("click", cancel);
+  const onScansChange = () => {
+    // Home was left: what changes now belongs to the screen shown.
+    if (!stopButton.isConnected) {
+      stopListening();
+      document.removeEventListener("keydown", cancelOnEscape);
+      return;
+    }
+    drawScanning();
+    showOpenScans(openScans, nav);
+  };
+  const stopListening = nav.onScansChange(onScansChange);
   const cancelOnEscape = (event) => {
-    // Home was left while scanning: Escape belongs to the screen shown now.
-    if (!stopButton.isConnected) return document.removeEventListener("keydown", cancelOnEscape);
+    if (!stopButton.isConnected) return onScansChange();
     if (event.key === "Escape") cancel();
   };
+  document.addEventListener("keydown", cancelOnEscape);
+
+  function drawScanning() {
+    if (!stopButton.isConnected) return;
+    tiles.classList.toggle("busy", scanning());
+    scanActions.hidden = !current;
+    stopButton.disabled = Boolean(current?.cancelled);
+    stopButton.textContent = current?.cancelled ? "Stopping…" : "Stop scanning";
+    if (current) showStatus(status, current.cancelled ? "Stopping…" : current.line);
+    refreshMenu();
+  }
+
+  shownHome = { draw: drawScanning, status };
 
   const startScan = async (folder) => {
-    if (scanning) return;
-    scanning = true;
-    refreshMenu();
-    tiles.classList.add("busy");
+    if (scanning()) return;
+    // Before the protected-folder question, as it can't be scanned either way.
+    const refused = nav.steps.refusal(folder);
+    if (refused) return showWarning(status, refused);
+    confirming = true;
+    drawScanning();
+    let warning = null;
     try {
-      const warning = await scanRootWarning(folder);
-      if (warning && !(await confirmScan(status, warning))) {
-        status.replaceChildren();
-      } else {
-        cancelled = false;
-        stopButton.disabled = false;
-        stopButton.textContent = "Stop scanning";
-        scanActions.hidden = false;
-        document.addEventListener("keydown", cancelOnEscape);
-        showStatus(status, `Scanning ${folder}…`);
-        try {
-          await nav.steps.scanFolder(folder, (line) => cancelled || showStatus(status, line), () => cancelled);
-          if (!cancelled) return;
-          status.replaceChildren();
-        } finally {
-          scanActions.hidden = true;
-          document.removeEventListener("keydown", cancelOnEscape);
-        }
-      }
+      warning = await scanRootWarning(folder);
+    } catch (error) {
+      confirming = false;
+      drawScanning();
+      return showWarning(status, describeError(error));
+    }
+    const confirmed = !warning || (await confirmScan(status, warning));
+    confirming = false;
+    if (!confirmed) {
+      status.replaceChildren();
+      return drawScanning();
+    }
+    const scan = { root: folder, line: `Scanning ${folder}…`, cancelled: false };
+    current = scan;
+    try {
+      await nav.steps.scanFolder(
+        folder,
+        (line) => {
+          scan.line = line;
+          shownHome.draw();
+        },
+        () => scan.cancelled,
+      );
+      shownHome.status.replaceChildren();
     } catch (error) {
       // The scan or the search for duplicates failed as a whole, or was cancelled.
-      if (cancelled) status.replaceChildren();
-      else showWarning(status, describeError(error));
+      if (scan.cancelled) shownHome.status.replaceChildren();
+      else showWarning(shownHome.status, describeError(error));
+    } finally {
+      if (current === scan) current = null;
+      shownHome.draw();
     }
-    scanning = false;
-    refreshMenu();
-    tiles.classList.remove("busy");
   };
 
   const pick = async () => {
+    if (scanning()) return;
     const folder = await pickFolder();
     if (folder) startScan(folder);
   };
@@ -104,9 +143,32 @@ export function render(root, nav, start = null) {
   showConfig(badge, configError);
   showTiles(tiles, startScan, pick);
   showSessions(sessions, seeAll, nav);
+  drawScanning();
+  showOpenScans(openScans, nav);
 
   if (start?.pick) pick();
   else if (start?.folder) startScan(start.folder);
+}
+
+/** Choosing one opens its Review; one still scanning has none yet. */
+function showOpenScans(node, nav) {
+  const open = nav.scans();
+  if (open.length === 0) return node.replaceChildren();
+  const row = ({ root, name, stage, text }) => {
+    const item = el(
+      "li",
+      { className: "session", title: root },
+      el("div", { className: "session-row" }, el("span", { className: "session-root" }, name), el("span", { className: "muted" }, text)),
+    );
+    if (stage === "scanning") return item;
+    item.tabIndex = 0;
+    item.addEventListener("click", () => nav.openScan(root));
+    item.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && event.target === item) nav.openScan(root);
+    });
+    return item;
+  };
+  node.replaceChildren(el("div", { className: "section-head" }, el("h2", {}, "Scans")), el("ul", { className: "sessions" }, ...open.map(row)));
 }
 
 async function showConfig(badge, errorLine) {

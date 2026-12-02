@@ -1,4 +1,4 @@
-import { cancelRun, pathSeparator } from "./api.js";
+import { cancelRun, newRunId, pathSeparator } from "./api.js";
 import { el, showStatus, showWarning } from "./dom.js";
 import { addSample, count, plural, splitPath, timeLeft, trashPlace } from "./format.js";
 
@@ -99,6 +99,10 @@ export function runStop() {
     get asked() {
       return run?.asked ?? false;
     },
+    /** For `runPlan`, so the Stop reaches this Run and no other Scan's. */
+    get runId() {
+      return run.id;
+    },
     draw(button) {
       button.replaceChildren(el("span", {}, run.asked ? "Stopping…" : "Stop and undo"));
       button.classList.replace("primary", "stop");
@@ -106,7 +110,7 @@ export function runStop() {
       button.title = run.asked ? "" : "Every file goes back where it was";
     },
     start() {
-      run = { asked: false };
+      run = { asked: false, id: newRunId() };
     },
     /** `redraw` shows the button's new state. */
     async stop(redraw) {
@@ -114,7 +118,7 @@ export function runStop() {
       stopped.asked = true;
       redraw();
       try {
-        await cancelRun();
+        await cancelRun(stopped.id);
       } catch {
         if (run !== stopped) return;
         stopped.asked = false;
