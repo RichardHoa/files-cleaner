@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use common::scan_root;
 use files_cleaner_core::{
-    load_config, reset_config, save_config, ConfigError, DateField, DateGrouping, DefaultCopyRule,
-    GroupBy, NameHow, NameMatch, Rule, RuleMatch, SettingChange, EXAMPLE_CONFIG,
+    load_config, read_config, reset_config, save_config, ConfigError, DateField, DateGrouping,
+    DefaultCopyRule, GroupBy, NameHow, NameMatch, Rule, RuleMatch, SettingChange, EXAMPLE_CONFIG,
 };
 
 fn error(text: &str) -> ConfigError {
@@ -91,11 +91,11 @@ fn never_touch_paths_must_be_absolute_or_in_home() {
 #[test]
 fn a_saved_config_with_old_rules_loads_and_saves() {
     let folder = scan_root();
-    let path = folder.path().join("config.json");
+    let path = folder.path().join("settings.json");
     let rules = r#"[{ "name": "Installers", "match": { "extensions": ["dmg"] }, "then": { "trash": true } }]"#;
     fs::write(
         &path,
-        format!(r#"{{ "neverTouch": ["~/Keep"], "rules": {rules} }}"#),
+        format!(r#"{{ "config": {{ "neverTouch": ["~/Keep"], "rules": {rules} }} }}"#),
     )
     .unwrap();
     let home = Path::new("/Users/me");
@@ -103,7 +103,7 @@ fn a_saved_config_with_old_rules_loads_and_saves() {
     save_config(&path, &SettingChange::FolderThreshold(Some(0.73)), home).unwrap();
 
     let text = fs::read_to_string(&path).unwrap();
-    let config = load_config(&text, home).unwrap();
+    let config = read_config(&path, home).unwrap();
     assert_eq!(config.grouping.folder_threshold, 0.73);
     assert_eq!(config.never_touch, [PathBuf::from("/Users/me/Keep")]);
     assert!(text.contains("\"~/Keep\""), "{text}");
@@ -120,8 +120,7 @@ fn an_out_of_range_grouping_value_is_rejected_with_its_line() {
 #[test]
 fn refusing_notifications_is_saved_in_the_config() {
     let root = scan_root();
-    let path = root.path().join("config.json");
-    fs::write(&path, EXAMPLE_CONFIG).unwrap();
+    let path = root.path().join("settings.json");
     let home = Path::new("/Users/me");
     assert_eq!(
         load_config(EXAMPLE_CONFIG, home).unwrap().notifications,
@@ -130,15 +129,14 @@ fn refusing_notifications_is_saved_in_the_config() {
 
     save_config(&path, &SettingChange::Notifications(false), home).unwrap();
 
-    let config = load_config(&fs::read_to_string(&path).unwrap(), home).unwrap();
+    let config = read_config(&path, home).unwrap();
     assert_eq!(config.notifications, Some(false));
 }
 
 #[test]
 fn the_default_copy_rule_starts_as_newest_and_a_saved_one_loads_again() {
     let root = scan_root();
-    let path = root.path().join("config.json");
-    fs::write(&path, EXAMPLE_CONFIG).unwrap();
+    let path = root.path().join("settings.json");
     let home = Path::new("/Users/me");
     assert_eq!(
         load_config(EXAMPLE_CONFIG, home).unwrap().default_copy_rule,
@@ -152,28 +150,28 @@ fn the_default_copy_rule_starts_as_newest_and_a_saved_one_loads_again() {
     )
     .unwrap();
 
-    let config = load_config(&fs::read_to_string(&path).unwrap(), home).unwrap();
+    let config = read_config(&path, home).unwrap();
     assert_eq!(config.default_copy_rule, DefaultCopyRule::Oldest);
 }
 
 #[test]
-fn an_unreadable_config_resets_to_the_example() {
+fn an_unreadable_settings_file_resets_to_the_example_config() {
     let folder = scan_root();
-    let path = folder.path().join("config.json");
+    let path = folder.path().join("settings.json");
     fs::write(&path, "{ not json").unwrap();
 
     let config = reset_config(&path, Path::new("/Users/me")).unwrap();
 
-    assert_eq!(fs::read_to_string(&path).unwrap(), EXAMPLE_CONFIG);
     assert!(config.never_touch.is_empty());
+    assert!(read_config(&path, Path::new("/Users/me")).is_ok());
 }
 
 #[test]
 fn saved_rules_read_back_unchanged_beside_old_rules() {
     let folder = scan_root();
-    let path = folder.path().join("config.json");
+    let path = folder.path().join("settings.json");
     let old = r#"[{ "name": "Installers", "match": { "extensions": ["dmg"] }, "then": { "trash": true } }]"#;
-    fs::write(&path, format!(r#"{{ "rules": {old} }}"#)).unwrap();
+    fs::write(&path, format!(r#"{{ "config": {{ "rules": {old} }} }}"#)).unwrap();
     let home = Path::new("/Users/me");
     let rules = vec![
         Rule {
@@ -205,6 +203,6 @@ fn saved_rules_read_back_unchanged_beside_old_rules() {
 
     save_config(&path, &SettingChange::Rules(rules.clone()), home).unwrap();
 
-    let config = load_config(&fs::read_to_string(&path).unwrap(), home).unwrap();
+    let config = read_config(&path, home).unwrap();
     assert_eq!(config.rules, rules);
 }

@@ -7,7 +7,7 @@ import * as rules from "./screens/rules/rules.js";
 import * as session from "./screens/session/session.js";
 import * as settings from "./screens/settings/settings.js";
 import { endScan, findDuplicates, pathSeparator, recentScanRoots, scan } from "./shared/api.js";
-import { splitPath, timeLeft } from "./shared/format.js";
+import { count, splitPath, timeLeft } from "./shared/format.js";
 import { refreshMenu, screenMenu, setAppMenu, setScreenMenu } from "./shared/menus.js";
 import { showIntroduction, showIntroductionOnce } from "./shared/introduction.js";
 
@@ -56,8 +56,8 @@ const nav = {
     window.scrollTo(0, 0);
     showRecent();
   },
-  /** `[{ root, name, stage, text }]`, oldest first. */
-  scans: () => [...scans.values()].map(({ root: scanRoot, name, stage, text }) => ({ root: scanRoot, name, stage, text })),
+  /** `[{ root, name, stage, text, progress }]`, oldest first; `progress` is `{ finished, total }` or null. */
+  scans: () => [...scans.values()].map(({ root: scanRoot, name, stage, text, progress }) => ({ root: scanRoot, name, stage, text, progress })),
   /** Returns a function that stops listening. */
   onScansChange: (listener) => {
     scanListeners.add(listener);
@@ -65,13 +65,13 @@ const nav = {
   },
   scanStarted: (scanRoot) => {
     endOpenScan(scanRoot, { replaced: true });
-    scans.set(scanRoot, { root: scanRoot, name: splitPath(scanRoot, pathSeparator).name, stage: "scanning", text: "Scanning…" });
+    scans.set(scanRoot, { root: scanRoot, name: splitPath(scanRoot, pathSeparator).name, stage: "scanning", text: "Scanning…", progress: null });
     scansChanged();
   },
-  scanStage: (scanRoot, stage, text) => {
+  scanStage: (scanRoot, stage, text, progress = null) => {
     const scan = scans.get(scanRoot);
     if (!scan || (scan.stage === stage && scan.text === text)) return;
-    Object.assign(scan, { stage, text });
+    Object.assign(scan, { stage, text, progress });
     scansChanged();
   },
   endScan: (scanRoot) => endOpenScan(scanRoot),
@@ -92,7 +92,7 @@ nav.steps = stepFlow({ findDuplicates, scan }, nav);
 /** What a Review uses to say how its Scan is going, and to end it. */
 function scanControl(scan) {
   return {
-    stage: (stage, text) => nav.scanStage(scan.root, stage, text),
+    stage: (stage, text, progress) => nav.scanStage(scan.root, stage, text, progress),
     end: () => endOpenScan(scan.root),
     shown: () => shownScan === scan.root,
     /** Called when the Scan ends while its reading may still go on. */
@@ -143,7 +143,11 @@ async function showRecent() {
 
 setAppMenu(() => ({
   newScan: () => nav.home({ pick: true }),
-  recent: recent.map(({ path }) => ({ label: splitPath(path, pathSeparator).name, action: () => nav.home({ folder: path }) })),
+  // An open Scan is gone back to directly: through Home, Home would flash up first.
+  recent: recent.map(({ path }) => ({
+    label: splitPath(path, pathSeparator).name,
+    action: () => (scans.has(path) && scans.get(path).stage !== "scanning" ? nav.openScan(path) : nav.home({ folder: path })),
+  })),
   // A Scan still scanning has no Review yet: its progress is on Home.
   scans: [...scans.values()].map((scan) => ({
     label: `${scan.name} (${scan.text.toLowerCase()})`,
@@ -173,15 +177,18 @@ export function stepFlow(api, nav, now = () => performance.now(), separator = pa
       const open = scanInTheWay(nav.scans(), scanRoot, separator);
       return open ? `${open.name} is already being scanned` : null;
     },
-    /** `cancelled()` is asked again at the end, as Cancel may come too late to stop the commands. */
+    /**
+     * `onProgress(line, progress)`, `progress` being `{ finished, total }` once there is a total.
+     * `cancelled()` is asked again at the end, as Cancel may come too late to stop the commands.
+     */
     async scanFolder(scanRoot, onProgress, cancelled = () => false) {
       const refused = this.refusal(scanRoot);
       if (refused) throw { message: refused };
       nav.scanStarted(scanRoot);
       try {
         const estimate = scanTimeLeft(now);
-        const result = await api.scan(scanRoot, () => onProgress(ESTIMATING));
-        const duplicates = await api.findDuplicates(scanRoot, (progress) => onProgress(estimate(progress)));
+        const result = await api.scan(scanRoot, ({ found }) => onProgress(`Found ${count(found)} files`, null));
+        const duplicates = await api.findDuplicates(scanRoot, (progress) => onProgress(estimate(progress), progress));
         if (cancelled()) nav.endScan(scanRoot);
         else nav.review(result, duplicates);
       } catch (error) {

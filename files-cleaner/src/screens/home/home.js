@@ -9,15 +9,20 @@ import {
   removeRecentScanRoot,
   scanRootWarning,
 } from "../../shared/api.js";
-import { el, icon, showStatus, showWarning } from "../../shared/dom.js";
+import { el, icon, progressBar, showWarning } from "../../shared/dom.js";
 import { count, relativeTime, splitPath } from "../../shared/format.js";
 import { refreshMenu, setScreenMenu, withShortcut } from "../../shared/menus.js";
 import { undoSections } from "../../shared/outcomes.js";
 import { noSessions, sessionList } from "../history/history.js";
 
 const LATEST_SESSIONS = 3;
+// In ms.
+const SCAN_SHOWN_AFTER = 400;
 
-// The one scan under way, `{ root, line, cancelled }`, kept here as it outlives the Home that
+// Stages in which an open Scan is still at work.
+const WORKING = new Set(["scanning", "waiting", "reading", "running"]);
+
+// The one scan under way, `{ root, line, progress, cancelled }`, kept here as it outlives the Home that
 // started it: a Home shown again finds it.
 let current = null;
 // The Home shown, as its status line is where the scan reports.
@@ -32,7 +37,7 @@ export function render(root, nav, start = null) {
   const status = el("p", { className: "status" });
   const stopButton = el("button", { type: "button", className: "stop" }, "Stop scanning");
   const scanActions = el("p", { hidden: true }, stopButton);
-  const openScans = el("div");
+  const openScans = openScansView(nav);
   const sessions = el("div");
   const seeAll = el("button", { type: "button", className: "link", hidden: true });
   seeAll.addEventListener("click", () => nav.history(1));
@@ -40,11 +45,11 @@ export function render(root, nav, start = null) {
   root.append(
     el("header", { className: "home-header" }, el("h1", {}, "Files Cleaner"), el("div", { className: "home-header-actions" }, rulesButton, badge)),
     configError,
+    openScans.node,
     el("p", { className: "lead" }, "Pick a folder to clean"),
     tiles,
     status,
     scanActions,
-    openScans,
     el("div", { className: "section-head" }, el("h2", {}, "Sessions"), seeAll),
     sessions,
   );
@@ -67,8 +72,9 @@ export function render(root, nav, start = null) {
       document.removeEventListener("keydown", cancelOnEscape);
       return;
     }
+    // A folder picked for the first time has no tile yet.
+    if (shownScans().some((scan) => !tiles.querySelector(`[data-path="${CSS.escape(scan.root)}"]`))) redrawTiles();
     drawScanning();
-    showOpenScans(openScans, nav);
   };
   const stopListening = nav.onScansChange(onScansChange);
   const cancelOnEscape = (event) => {
@@ -79,17 +85,26 @@ export function render(root, nav, start = null) {
 
   function drawScanning() {
     if (!stopButton.isConnected) return;
-    tiles.classList.toggle("busy", scanning());
-    scanActions.hidden = !current;
+    const open = shownScans();
+    tiles.classList.toggle("busy", confirming || Boolean(current?.shown));
+    scanActions.hidden = !current?.shown;
     stopButton.disabled = Boolean(current?.cancelled);
     stopButton.textContent = current?.cancelled ? "Stopping…" : "Stop scanning";
-    if (current) showStatus(status, current.cancelled ? "Stopping…" : current.line);
+    drawTiles(tiles, open);
+    openScans.draw(open, current);
     refreshMenu();
   }
 
-  shownHome = { draw: drawScanning, status };
+  // A scan over at once goes straight to its Review, without its progress flashing up first.
+  function shownScans() {
+    return nav.scans().filter((scan) => !(scan.root === current?.root && !current.shown));
+  }
+
+  shownHome = { draw: drawScanning, scansChanged: onScansChange, status };
 
   const startScan = async (folder) => {
+    // As from the Scans list: an open Scan is gone back to, not replaced by a new scan.
+    if (nav.scans().some((scan) => scan.root === folder && scan.stage !== "scanning")) return nav.openScan(folder);
     if (scanning()) return;
     // Before the protected-folder question, as it can't be scanned either way.
     const refused = nav.steps.refusal(folder);
@@ -110,13 +125,19 @@ export function render(root, nav, start = null) {
       status.replaceChildren();
       return drawScanning();
     }
-    const scan = { root: folder, line: `Scanning ${folder}…`, cancelled: false };
+    status.replaceChildren();
+    const scan = { root: folder, line: "Scanning…", progress: null, cancelled: false, shown: false };
     current = scan;
+    setTimeout(() => {
+      scan.shown = true;
+      shownHome.scansChanged();
+    }, SCAN_SHOWN_AFTER);
     try {
       await nav.steps.scanFolder(
         folder,
-        (line) => {
+        (line, progress) => {
           scan.line = line;
+          scan.progress = progress;
           shownHome.draw();
         },
         () => scan.cancelled,
@@ -141,34 +162,68 @@ export function render(root, nav, start = null) {
   badge.addEventListener("click", () => nav.settings());
 
   showConfig(badge, configError);
-  showTiles(tiles, startScan, pick);
+  const redrawTiles = () => showTiles(tiles, startScan, pick, shownScans, drawScanning);
+  redrawTiles();
   showSessions(sessions, seeAll, nav);
   drawScanning();
-  showOpenScans(openScans, nav);
 
   if (start?.pick) pick();
   else if (start?.folder) startScan(start.folder);
 }
 
-/** Choosing one opens its Review; one still scanning has none yet. */
-function showOpenScans(node, nav) {
-  const open = nav.scans();
-  if (open.length === 0) return node.replaceChildren();
-  const row = ({ root, name, stage, text }) => {
+/**
+ * Choosing one opens its Review; one still scanning has none yet. Rows are kept from draw to draw,
+ * so their progress bars glide instead of starting over at each update.
+ */
+function openScansView(nav) {
+  const list = el("ul", { className: "sessions open-scans" });
+  const node = el("section", { hidden: true }, el("div", { className: "section-head" }, el("h2", {}, "Scans")), list);
+  const rows = new Map();
+
+  const row = (root, name) => {
+    const text = el("span", { className: "open-scan-text" });
+    const bar = progressBar("open-scan-progress");
     const item = el(
       "li",
-      { className: "session", title: root },
-      el("div", { className: "session-row" }, el("span", { className: "session-root" }, name), el("span", { className: "muted" }, text)),
+      { className: "session open-scan", title: root },
+      el("div", { className: "open-scan-row" }, el("span", { className: "session-root" }, name), text),
+      bar.node,
     );
-    if (stage === "scanning") return item;
-    item.tabIndex = 0;
-    item.addEventListener("click", () => nav.openScan(root));
+    const open = () => item.tabIndex === 0 && nav.openScan(root);
+    item.addEventListener("click", open);
     item.addEventListener("keydown", (event) => {
-      if (event.key === "Enter" && event.target === item) nav.openScan(root);
+      if (event.key === "Enter" && event.target === item) open();
     });
-    return item;
+    return { item, text, bar };
   };
-  node.replaceChildren(el("div", { className: "section-head" }, el("h2", {}, "Scans")), el("ul", { className: "sessions" }, ...open.map(row)));
+
+  return {
+    node,
+    draw(open, current) {
+      node.hidden = open.length === 0;
+      for (const [root, { item }] of rows) {
+        if (open.some((scan) => scan.root === root)) continue;
+        item.remove();
+        rows.delete(root);
+      }
+      for (const scan of open) {
+        if (!rows.has(scan.root)) {
+          rows.set(scan.root, row(scan.root, scan.name));
+          list.append(rows.get(scan.root).item);
+        }
+        const { item, text, bar } = rows.get(scan.root);
+        const live = scan.stage === "scanning" && current?.root === scan.root;
+        const working = WORKING.has(scan.stage);
+        const progress = live ? current.progress : scan.progress;
+        item.classList.toggle("working", working);
+        item.classList.toggle("scanning", scan.stage === "scanning");
+        item.tabIndex = scan.stage === "scanning" ? -1 : 0;
+        text.textContent = live ? (current.cancelled ? "Stopping…" : current.line) : scan.text;
+        bar.node.hidden = !working;
+        bar.set(progress?.finished ?? 0, progress?.total ?? 0);
+      }
+    },
+  };
 }
 
 async function showConfig(badge, errorLine) {
@@ -186,7 +241,19 @@ async function showConfig(badge, errorLine) {
   }
 }
 
-async function showTiles(node, startScan, pick) {
+/** How a working Scan is going is told by its row in Scans; its tile only points there. */
+function drawTiles(node, open) {
+  for (const tile of node.querySelectorAll("[data-path]")) {
+    const scan = open.find(({ root }) => root === tile.dataset.path);
+    const working = WORKING.has(scan?.stage);
+    tile.classList.toggle("open", Boolean(scan));
+    tile.classList.toggle("scanning", scan?.stage === "scanning");
+    tile.classList.toggle("working", working);
+    tile.querySelector(".tile-when").textContent = scan && !working ? scan.text : tile.dataset.when;
+  }
+}
+
+async function showTiles(node, startScan, pick, openScans, drawn) {
   const pickTile = el(
     "button",
     {
@@ -206,8 +273,12 @@ async function showTiles(node, startScan, pick) {
   } catch {
     // Only the shortcut is lost; picking still works.
   }
-  const redraw = () => showTiles(node, startScan, pick);
-  node.replaceChildren(...recent.map((folder) => recentTile(folder, startScan, redraw)), pickTile);
+  const unlisted = openScans()
+    .filter(({ root }) => !recent.some(({ path }) => path === root))
+    .map(({ root }) => ({ path: root, lastScanned: Date.now(), exists: true }));
+  const redraw = () => showTiles(node, startScan, pick, openScans, drawn);
+  node.replaceChildren(...[...unlisted, ...recent].map((folder) => recentTile(folder, startScan, redraw)), pickTile);
+  drawn();
 }
 
 function recentTile({ path, lastScanned, exists }, startScan, redraw) {
@@ -228,9 +299,11 @@ function recentTile({ path, lastScanned, exists }, startScan, redraw) {
     icon("folder", "tile-icon"),
     el("span", { className: "tile-name" }, name),
     el("span", { className: "tile-detail path" }, parent),
-    el("span", { className: "tile-detail" }, exists ? relativeTime(lastScanned) : "Folder not found"),
+    el("span", { className: "tile-detail tile-when" }, exists ? relativeTime(lastScanned) : "Folder not found"),
     remove,
   );
+  tile.dataset.path = path;
+  tile.dataset.when = exists ? relativeTime(lastScanned) : "Folder not found";
   // Not a <button>: it holds the remove button, and buttons can't nest.
   tile.role = "button";
   tile.ariaDisabled = String(!exists);

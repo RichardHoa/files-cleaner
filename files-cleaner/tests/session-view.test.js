@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { PAGE_SIZE, paging, selectedFile, visibleFiles } from "../src/shared/format.js";
-import { actionFor, groupByState, paneSentence, reasonLine, sessionHeading, sessionLead, whereNow } from "../src/screens/session/session.js";
+import { actionFor, groupByState, paneSentence, sessionHeading, sessionLead, whereNow } from "../src/screens/session/session.js";
+
+const pane = (op, root = "/u/Downloads", separator = "/") => paneSentence(op, root, separator).join("");
 
 function op(path, state = "done", { size = 0, note = null } = {}) {
   const relativePath = path.split("/");
@@ -43,28 +45,28 @@ test("one file is singular", () => {
 });
 
 test("the pane says where a moved file is, and where an undone one is", () => {
-  assert.equal(paneSentence(op("Zoom/a.mp4"), "Downloads", "/"), "In the Trash.");
-  assert.equal(paneSentence(op("Zoom/a.mp4"), "Downloads", "\\"), "In the Recycle Bin.");
-  assert.equal(paneSentence(op("Zoom/a.mp4", "undone"), "Downloads"), "Back in Zoom/.");
-  assert.equal(paneSentence(op("a.mp4", "undone"), "Downloads"), "Back in Downloads/.");
+  assert.equal(pane(op("Zoom/a.mp4")), "Moved to the Trash.");
+  assert.equal(pane(op("Zoom/a.mp4"), "C:\\Downloads", "\\"), "Moved to the Recycle Bin.");
+  assert.equal(pane(op("Zoom/a.mp4", "undone")), "Back in Zoom/.");
+  assert.equal(pane(op("a.mp4", "undone")), "Back in Downloads/.");
 });
 
 test("the pane adds why the last Undo or Move again didn't happen", () => {
   const note = "Zoom/a.mp4 already exists";
   assert.equal(
-    paneSentence(op("Zoom/a.mp4", "done", { note }), "Downloads", "/"),
-    "In the Trash. Not undone: Zoom/a.mp4 already exists",
+    pane(op("Zoom/a.mp4", "done", { note })),
+    "Moved to the Trash. Not undone: Zoom/a.mp4 already exists",
   );
-  assert.equal(paneSentence(op("Zoom/a.mp4", "undone", { note }), "Downloads"), "Back in Zoom/. Not moved again: Zoom/a.mp4 already exists");
+  assert.equal(pane(op("Zoom/a.mp4", "undone", { note })), "Back in Zoom/. Not moved again: Zoom/a.mp4 already exists");
 });
 
 test("under Needs attention, the pane says what happened, and why when it is known", () => {
   const note = "It no longer exists";
-  assert.equal(paneSentence(op("a.txt", "skipped", { note }), "Downloads"), "Skipped: It no longer exists");
-  assert.equal(paneSentence(op("a.txt", "failed", { note }), "Downloads"), "Failed: It no longer exists");
-  assert.equal(paneSentence(op("a.txt", "unrecoverable", { note }), "Downloads"), "Couldn't be recovered: It no longer exists");
-  assert.equal(paneSentence(op("a.txt", "started"), "Downloads"), "Stopped before this file finished.");
-  assert.equal(paneSentence(op("a.txt", "skipped"), "Downloads"), "Skipped.");
+  assert.equal(pane(op("a.txt", "skipped", { note })), "Skipped: It no longer exists");
+  assert.equal(pane(op("a.txt", "failed", { note })), "Failed: It no longer exists");
+  assert.equal(pane(op("a.txt", "unrecoverable", { note })), "Couldn't be recovered: It no longer exists");
+  assert.equal(pane(op("a.txt", "started")), "Stopped before this file finished.");
+  assert.equal(pane(op("a.txt", "skipped")), "Skipped.");
 });
 
 const paths = (ops) => ops.map((o) => o.relativePath.join("/"));
@@ -98,7 +100,7 @@ function movedOp(kind, path, destination, state = "done") {
 
 test("an older Session's Trash is named by the folder it went to, not the System Trash", () => {
   const old = { ...movedOp("trash", "a.mp4", "/r/Files Cleaner Trash/S/a.mp4"), inSystemTrash: false };
-  assert.equal(paneSentence(old, "r", "/"), "In /r/Files Cleaner Trash/S.");
+  assert.equal(pane(old, "/r"), "Moved to /r/Files Cleaner Trash/S.");
   assert.equal(sessionHeading([old], "completed"), "1 moved");
 });
 
@@ -108,10 +110,10 @@ test("the lead says files can be undone until the System Trash is emptied, if an
 });
 
 test("the pane says where a file moved out of the Scan Root is, and what happened to a created folder", () => {
-  assert.equal(paneSentence(movedOp("move", "a.pptx", "/Users/me/Study/a.pptx"), "Downloads", "/"), "In /Users/me/Study.");
-  assert.equal(paneSentence(movedOp("move", "a.pptx", "C:\\Study\\a.pptx"), "Downloads", "\\"), "In C:\\Study.");
-  assert.equal(paneSentence(movedOp("createFolder", "Study", "/r/Study"), "Downloads"), "Created by this Session.");
-  assert.equal(paneSentence(movedOp("createFolder", "Study", "/r/Study", "undone"), "Downloads"), "Removed again.");
+  assert.equal(pane(movedOp("move", "a.pptx", "/Users/me/Study/a.pptx")), "Moved to /Users/me/Study.");
+  assert.equal(pane(movedOp("move", "a.pptx", "C:\\Study\\a.pptx"), "C:\\Downloads", "\\"), "Moved to C:\\Study.");
+  assert.equal(pane(movedOp("createFolder", "Study", "/r/Study")), "Created by this Session.");
+  assert.equal(pane(movedOp("createFolder", "Study", "/r/Study", "undone")), "Removed again.");
 });
 
 const moveOp = (path, state = "done") => ({ ...op(path, state), id: `move:${path}`, kind: "move", inSystemTrash: false, destination: `/d/Sorted/${path}` });
@@ -139,8 +141,13 @@ test("under Needs attention, skipped and failed files can be tried again and sho
   assert.equal(whereNow(attention("started")), "/d/a.pdf");
 });
 
-test("the pane says why a duplicate was trashed, and nothing for a Session from before Reasons", () => {
-  const kept = { type: "duplicate", kept: ["Documents", "Taxes", "2024.pdf"] };
-  assert.equal(reasonLine({ ...op("a.pdf"), reason: kept }), "Duplicate: the kept copy is in Documents/Taxes/2024.pdf");
-  assert.equal(reasonLine(op("a.pdf")), null);
+test("the pane says a duplicate went to the Trash because of the kept copy, named where it is now", () => {
+  const trashed = (keptCopy, kept = ["galley (1).pdf"]) => ({ ...op("Papers/galley.pdf"), reason: { type: "duplicate", kept }, keptCopy });
+  const filed = { state: "at", path: "/u/Downloads/Papers/Journals/galley (1).pdf" };
+  assert.equal(pane(trashed(filed)), "Moved to the Trash because it's an exact copy of galley (1).pdf in Papers/Journals, which was kept.");
+  assert.equal(pane(trashed({ state: "at", path: "/u/Downloads/galley (1).pdf" })), "Moved to the Trash because it's an exact copy of galley (1).pdf, which was kept.");
+  assert.equal(pane(trashed({ state: "inTrash" })), "Moved to the Trash because it's an exact copy of galley (1).pdf, which was kept but is now in the Trash.");
+  assert.equal(pane(trashed({ state: "unknown" })), "Moved to the Trash because it's an exact copy of galley (1).pdf, which was kept.");
+  assert.equal(pane(trashed(null, null)), "Moved to the Trash. All copies of this file were sent to the Trash; none were kept.");
+  assert.equal(pane({ ...trashed(filed), state: "undone" }), "Back in Papers/. It had been trashed as an exact copy of galley (1).pdf.");
 });

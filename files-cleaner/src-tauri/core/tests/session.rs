@@ -10,15 +10,15 @@ use std::thread;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{
-    build_plan, build_suggested_folders_plan, drop_outcomes, empty_config, journal_database,
-    journal_dir, real_path, redo_operations, retry_operations, run, run_with_progress, scan_root,
-    undo, undo_operations, undo_with_progress, write, FakeTrash,
+    build_plan, build_suggested_folders_plan, drop_outcomes, empty_config, folder_plan,
+    journal_database, journal_dir, real_path, redo_operations, retry_operations, run,
+    run_with_progress, scan_root, undo, undo_operations, undo_with_progress, write, FakeTrash,
 };
 use files_cleaner_core::{
     self as core, delete_all_sessions, forget_all_files, list_sessions, lock_scan_root,
     recent_scan_roots, record_recent_scan_root, scan, session_details, FileChoice, FileRecords,
-    FolderChoice, OperationKind, OperationState, OsTrash, Plan, Reason, RunPhase, SessionDetails,
-    SessionError, SessionInfo, SessionStatus, SuggestedFolderChoice, Summary,
+    FolderChoice, KeptCopy, OperationKind, OperationState, OsTrash, Plan, Reason, RunPhase,
+    SessionDetails, SessionError, SessionInfo, SessionStatus, SuggestedFolderChoice, Summary,
 };
 use tempfile::TempDir;
 
@@ -1733,17 +1733,18 @@ fn forgetting_all_files_leaves_no_sessions_cards_or_recent_scan_roots_and_keeps_
     let journal = data.path().join("sessions");
     let plan = plan_for(dir.path());
     run(&plan, &all_ids(&plan), &journal).unwrap();
-    let recent = data.path().join("recent-scan-roots.json");
-    record_recent_scan_root(&recent, dir.path()).unwrap();
-    let reading_pace = write(data.path(), "reading-pace.json", r#"{"secondsPerFile":2}"#);
-    let config = write(data.path(), "config.json", r#"{"notifications":true}"#);
+    let settings = write(
+        data.path(),
+        "settings.json",
+        r#"{"config":{"notifications":true},"readingPace":{"secondsPerFile":2}}"#,
+    );
+    record_recent_scan_root(&settings, dir.path()).unwrap();
     let cards_cleared = Cell::new(false);
 
     forget_all_files(
         &FileRecords {
             journal_dir: &journal,
-            recent_scan_roots: &recent,
-            reading_pace: &reading_pace,
+            settings: &settings,
         },
         || {
             cards_cleared.set(true);
@@ -1754,10 +1755,41 @@ fn forgetting_all_files_leaves_no_sessions_cards_or_recent_scan_roots_and_keeps_
 
     assert!(all_sessions(&journal).is_empty());
     assert!(cards_cleared.get());
-    assert!(recent_scan_roots(&recent).is_empty());
-    assert!(!reading_pace.exists());
+    assert!(recent_scan_roots(&settings).is_empty());
     assert_eq!(
-        fs::read_to_string(config).unwrap(),
-        r#"{"notifications":true}"#
+        serde_json::from_str::<serde_json::Value>(&fs::read_to_string(&settings).unwrap()).unwrap(),
+        serde_json::json!({ "config": { "notifications": true } })
+    );
+}
+
+#[test]
+fn a_duplicates_kept_copy_is_found_where_a_later_session_filed_it() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let trashed = id_of(&plan, "a/copy.txt");
+    let kept = plan
+        .operations
+        .iter()
+        .find_map(|op| match &op.reason {
+            Reason::Duplicate { kept: Some(kept) } if op.id == trashed => Some(kept.join("/")),
+            _ => None,
+        })
+        .unwrap();
+    let session = run(&plan, &[trashed], journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+
+    let filing = folder_plan(dir.path(), "Notes", FolderChoice::CreateHere, &[&kept]);
+    run(&filing, &all_ids(&filing), journal.path()).unwrap();
+
+    let details = session_details(&session, journal.path()).unwrap();
+    let name = Path::new(&kept).file_name().unwrap();
+    assert_eq!(
+        details.operations[0].kept_copy,
+        Some(KeptCopy::At {
+            path: real_path(dir.path()).join("Notes").join(name)
+        })
     );
 }

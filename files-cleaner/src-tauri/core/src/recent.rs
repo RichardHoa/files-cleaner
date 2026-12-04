@@ -1,12 +1,11 @@
-use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::atomic_file::write_atomically;
 use crate::scanner::millis;
+use crate::settings;
 
 const KEEP: usize = 3;
 
@@ -27,23 +26,28 @@ struct Stored {
     last_scanned: i64,
 }
 
-pub fn record_recent_scan_root(store: &Path, scan_root: &Path) -> io::Result<()> {
-    let mut entries = read(store);
-    entries.retain(|entry| entry.path != scan_root);
-    entries.insert(
-        0,
-        Stored {
-            path: scan_root.to_path_buf(),
-            last_scanned: millis(SystemTime::now()),
-        },
-    );
-    entries.truncate(KEEP);
-    write(store, &entries)
+const SECTION: &str = "recentScanRoots";
+
+pub fn record_recent_scan_root(settings: &Path, scan_root: &Path) -> io::Result<()> {
+    settings::update_section(settings, SECTION, |entries: Option<Vec<Stored>>| {
+        let mut entries = entries.unwrap_or_default();
+        entries.retain(|entry| entry.path != scan_root);
+        entries.insert(
+            0,
+            Stored {
+                path: scan_root.to_path_buf(),
+                last_scanned: millis(SystemTime::now()),
+            },
+        );
+        entries.truncate(KEEP);
+        Some(entries)
+    })
 }
 
-/// A broken store reads as empty, so it never stands in the way of Home.
-pub fn recent_scan_roots(store: &Path) -> Vec<RecentScanRoot> {
-    read(store)
+/// A broken list reads as empty, so it never stands in the way of Home.
+pub fn recent_scan_roots(settings: &Path) -> Vec<RecentScanRoot> {
+    settings::read_section::<Vec<Stored>>(settings, SECTION)
+        .unwrap_or_default()
         .into_iter()
         .map(|entry| RecentScanRoot {
             exists: entry.path.is_dir(),
@@ -53,32 +57,16 @@ pub fn recent_scan_roots(store: &Path) -> Vec<RecentScanRoot> {
         .collect()
 }
 
-pub fn remove_recent_scan_root(store: &Path, scan_root: &Path) -> io::Result<()> {
-    let mut entries = read(store);
-    let before = entries.len();
-    entries.retain(|entry| entry.path != scan_root);
-    if entries.len() == before {
+pub fn remove_recent_scan_root(settings: &Path, scan_root: &Path) -> io::Result<()> {
+    if !recent_scan_roots(settings)
+        .iter()
+        .any(|entry| entry.path == scan_root)
+    {
         return Ok(());
     }
-    write(store, &entries)
-}
-
-fn read(store: &Path) -> Vec<Stored> {
-    // The app's own store file; no path comes from a web request.
-    // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path
-    fs::read(store)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
-/// Atomic, so a crash leaves the old list rather than half a file.
-fn write(store: &Path, entries: &[Stored]) -> io::Result<()> {
-    if let Some(folder) = store.parent() {
-        fs::create_dir_all(folder)?;
-    }
-    write_atomically(
-        store,
-        &serde_json::to_vec_pretty(entries).expect("entries always serialise"),
-    )
+    settings::update_section(settings, SECTION, |entries: Option<Vec<Stored>>| {
+        let mut entries = entries.unwrap_or_default();
+        entries.retain(|entry| entry.path != scan_root);
+        Some(entries)
+    })
 }

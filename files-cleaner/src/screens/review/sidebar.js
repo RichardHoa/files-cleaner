@@ -68,7 +68,7 @@ export function sidebar(ctx) {
         ? [
             ...foldersBySection(state.choices).flatMap(([label, listed]) => [el("h3", { className: "folder-sidebar-group" }, label), ...listed.map(choiceItem)]),
             // The rest of the files are still read, beside the Rules' folders.
-            ...(state.more ? [sidebarItem("folders", state.more === "reading" ? "Reading…" : "Reading failed", null)] : []),
+            ...(state.more ? [sidebarItem("folders", { reading: "Reading…", stopped: "Reading stopped" }[state.more] ?? "Reading failed", null)] : []),
             newFolder,
             sidebarItem("left", UNSORTED, state.left.size - state.left.trashed.size, "", "files"),
             ...(state.emptied.length > 0 ? [sidebarItem("emptied", "Emptied Folders", state.emptied.length)] : []),
@@ -82,7 +82,7 @@ export function sidebar(ctx) {
 
   function foldersItem() {
     const needed = WAITING_ON_USER[state.phase];
-    if (!needed) return sidebarItem("folders", state.phase === "reading" ? "Reading…" : "Suggested Folders", null);
+    if (!needed) return sidebarItem("folders", { reading: "Reading…", stopped: "Reading stopped" }[state.phase] ?? "Suggested Folders", null);
     const item = sidebarItem("folders", needed, null);
     item.querySelector(".folder-sidebar-progress").replaceWith(el("span", { className: "folder-sidebar-dot", ariaHidden: "true" }));
     return item;

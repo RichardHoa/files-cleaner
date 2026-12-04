@@ -10,7 +10,7 @@ blake3 = "1.8.7"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 # `preserve_order` keeps the config's keys in the order the user wrote them when Settings saves it.
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

@@ -112,14 +112,14 @@ fn a_missing_store_is_an_empty_list() {
 }
 
 #[test]
-fn a_corrupt_store_is_an_empty_list_and_is_replaced_on_the_next_scan() {
+fn a_corrupt_settings_file_is_an_empty_list_and_is_left_for_the_user_to_reset() {
     let (_dir, store, folders) = setup(&["a"]);
     fs::write(&store, "{ not json").unwrap();
 
     assert!(recent_scan_roots(&store).is_empty());
 
-    record_recent_scan_root(&store, &folders[0]).unwrap();
-    assert_eq!(paths(&store), [folders[0].clone()]);
+    assert!(record_recent_scan_root(&store, &folders[0]).is_err());
+    assert_eq!(fs::read_to_string(&store).unwrap(), "{ not json");
 }
 
 #[test]

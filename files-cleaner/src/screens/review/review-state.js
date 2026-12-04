@@ -26,9 +26,9 @@ import {
 export const PANES = ["duplicates", "folders", "left", "emptied"];
 
 export class ReviewState {
-  /** "ask" means reading would take long, so it waits for the user. */
+  /** "ask" means reading would take long, so it waits for the user; "stopped" that they stopped it. */
   phase = "reading";
-  /** Null unless the Rules' folders are shown while the rest is still read, or failed to be. */
+  /** Null unless the Rules' folders are shown while the rest is still read, or failed or was stopped. */
   more = null;
   grouping = null;
   choices = [];

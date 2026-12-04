@@ -20,13 +20,14 @@ mod scanner;
 mod session_id;
 mod session_journal;
 mod sessions;
+mod settings;
 mod suggested_folders;
 mod volume;
 
 pub use atomic_file::write_atomically;
 pub use config::{
-    load_config, reset_config, save_config, Config, ConfigError, DefaultCopyRule, GroupingSettings,
-    SettingChange, EXAMPLE_CONFIG,
+    load_config, read_config, reset_config, save_config, Config, ConfigError, DefaultCopyRule,
+    GroupingSettings, SettingChange, EXAMPLE_CONFIG,
 };
 pub use database::{delete_database, is_damaged, open_database, Durability};
 pub use download_hosts::{check_download, follow_redirect, Hop};
@@ -59,9 +60,10 @@ pub use scanner::{
 };
 pub use session_journal::OperationState;
 pub use sessions::{
-    delete_all_sessions, list_sessions, session_details, SessionDetails, SessionInfo,
+    delete_all_sessions, list_sessions, session_details, KeptCopy, SessionDetails, SessionInfo,
     SessionOperation, SessionPage, SessionStatus,
 };
+pub use settings::{move_old_settings, read_section, save_section};
 pub use suggested_folders::{
     build_review_plan, build_suggested_folders_plan, DuplicateChoice, FileChoice, FolderChoice,
     SuggestedFolderChoice, SuggestedFolderError,

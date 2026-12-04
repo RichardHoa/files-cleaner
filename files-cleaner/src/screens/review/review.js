@@ -119,7 +119,7 @@ export async function render(root, appNav, result, duplicateGroups, scan) {
   function reportStage() {
     if (view.running) return scan.stage("running", ctx.sessions.runningText());
     const reading = ctx.reading.stage();
-    if (reading) return scan.stage(reading.stage, reading.text);
+    if (reading) return scan.stage(reading.stage, reading.text, reading.progress);
     scan.stage("ready", "Ready to review");
   }
 

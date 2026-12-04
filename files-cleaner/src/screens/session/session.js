@@ -209,8 +209,10 @@ export function render(root, nav, sessionId, from, result) {
     const listHeading = el("h2", {});
     const list = el("ul", { className: "plan-files session-files", ariaLabel: "Files" });
     const more = el("div", { className: "plan-more" });
-    const run = el("button", { type: "button", className: "small" });
-    const toolbar = el("div", { className: "session-toolbar", role: "toolbar", ariaLabel: "Selected files" }, run);
+    const run = el("button", { type: "button", className: "primary" });
+    // In the header, as the Review screen puts its Run.
+    const toolbar = el("div", { className: "actions session-toolbar", role: "toolbar", ariaLabel: "Selected files" }, run);
+    header.append(toolbar);
     const pane = el("aside", { className: "plan-pane", ariaLabel: "Selected file" });
     let files = []; // the group's files that match the search
     const tickable = () => files.filter(actionOf).map((op) => op.id);
@@ -361,12 +363,11 @@ export function render(root, nav, sessionId, from, result) {
       const path = whereNow(op);
       const reveal = el("button", { type: "button" }, "Show in folder");
       reveal.addEventListener("click", () => revealInFileManager(path).catch(showError));
-      const why = reasonLine(op);
+      const [lead, rest] = paneSentence(op, info.scanRoot, pathSeparator);
       pane.replaceChildren(
         el("h3", { className: "plan-pane-name" }, fileName(op)),
-        why ? el("p", {}, why) : "",
+        el("p", {}, el("strong", {}, lead), rest),
         el("p", { className: "muted" }, formatSize(op.size)),
-        el("p", {}, paneSentence(op, rootName, pathSeparator)),
         path ? el("div", { className: "actions" }, reveal) : "",
       );
     }
@@ -394,7 +395,6 @@ export function render(root, nav, sessionId, from, result) {
       { className: "plan-list" },
       listHeading,
       el("div", { className: "filters" }, search, sort, selectAllLabel),
-      toolbar,
       list,
       more,
     );
@@ -483,38 +483,67 @@ const ATTENTION_LEADS = {
   started: "Stopped before this file finished",
 };
 
-export function paneSentence(op, rootName, separator) {
+/**
+ * Where the file is and why, as a bold lead and the rest, so the reader never has to match a bare
+ * "In the Trash." to a Reason shown apart from it.
+ */
+export function paneSentence(op, scanRoot, separator) {
+  const rootName = splitPath(scanRoot, separator).name;
   const note = op.note;
   switch (GROUP_OF[op.state]) {
     case "moved": {
-      const where = {
-        // An older Session's Trash went to a folder, which is named like any other.
-        trash: () => (op.inSystemTrash ? `In the ${trashPlace(separator)}.` : `In ${splitPath(op.destination, separator).parent}.`),
-        move: () => `In ${splitPath(op.destination, separator).parent}.`,
-        createFolder: () => "Created by this Session.",
-      }[op.kind]();
-      return note ? `${where} Not undone: ${note}` : where;
+      const [lead, why] = movedSentence(op, scanRoot, separator);
+      return [lead, `${why}.${note ? ` Not undone: ${note}` : ""}`];
     }
     case "undone": {
-      const where = op.kind === "createFolder" ? "Removed again." : `Back in ${folderLabel(op, rootName)}.`;
-      return note ? `${where} Not moved again: ${note}` : where;
+      if (op.kind === "createFolder") return ["Removed again", note ? `. Not moved again: ${note}` : "."];
+      const had = hadBeen(op.reason);
+      return [`Back in ${folderLabel(op, rootName)}`, `.${had ? ` ${had}.` : ""}${note ? ` Not moved again: ${note}` : ""}`];
     }
-    default: {
-      const lead = ATTENTION_LEADS[op.state];
-      return note ? `${lead}: ${note}` : `${lead}.`;
-    }
+    default:
+      return [ATTENTION_LEADS[op.state], note ? `: ${note}` : "."];
   }
 }
 
-/** One line on why the Session moved or trashed it. Null for a Session recorded before Reasons were. */
-export function reasonLine({ reason }) {
+function movedSentence(op, scanRoot, separator) {
+  if (op.kind === "createFolder") return ["Created by this Session", ""];
+  const { reason } = op;
+  // An older Session's Trash went to a folder, which is named like any other.
+  if (op.kind === "trash" && !op.inSystemTrash) return [`Moved to ${splitPath(op.destination, separator).parent}`, ""];
+  if (op.kind === "move") {
+    if (reason?.type === "suggestedFolder") return [`Moved into ${reason.folder}`, ", a folder you approved on Review"];
+    return [`Moved to ${splitPath(op.destination, separator).parent}`, ""];
+  }
+  const lead = `Moved to the ${trashPlace(separator)}`;
   switch (reason?.type) {
     case "duplicate":
-      return reason.kept ? `Duplicate: the kept copy is in ${reason.kept.join("/")}` : "Duplicate: no copy was kept";
-    case "suggestedFolder":
-      return `Suggested Folder: ${reason.folder}`;
+      if (!reason.kept) return [lead, `. All copies of this file were sent to the ${trashPlace(separator)}; none were kept`];
+      return [lead, ` because it's an exact copy of ${keptCopyPhrase(reason.kept, op.keptCopy, scanRoot, separator)}`];
     case "emptiedFolder":
-      return "Emptied folder: everything in it moved out";
+      return [lead, " because everything inside it was moved out"];
+    default:
+      return [lead, ""];
+  }
+}
+
+/** Names the kept copy where it is now, which a later Session may have changed. */
+function keptCopyPhrase(kept, now, scanRoot, separator) {
+  if (now?.state === "inTrash") return `${kept.at(-1)}, which was kept but is now in the ${trashPlace(separator)}`;
+  if (now?.state !== "at") return `${kept.at(-1)}, which was kept`;
+  const { name, parent } = splitPath(now.path, separator);
+  const below = parent === scanRoot ? "" : parent.startsWith(scanRoot + separator) ? parent.slice(scanRoot.length + 1).split(separator).join("/") : parent;
+  return below ? `${name} in ${below}, which was kept` : `${name}, which was kept`;
+}
+
+/** Past tense, so an undone file's history still reads. Null for a Session from before Reasons. */
+function hadBeen(reason) {
+  switch (reason?.type) {
+    case "duplicate":
+      return reason.kept ? `It had been trashed as an exact copy of ${reason.kept.at(-1)}` : "It had been trashed with every other copy";
+    case "suggestedFolder":
+      return `It had been moved into ${reason.folder}`;
+    case "emptiedFolder":
+      return "It had been trashed once everything inside it was moved out";
     default:
       return null;
   }

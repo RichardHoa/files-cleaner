@@ -159,10 +159,6 @@
   overflow-wrap: anywhere;
 }
 
-.plan-pane-name + p {
-  margin-top: var(--space-0-5);
-}
-
 .plan-pane .plan-include {
   margin-top: var(--space-2);
 }

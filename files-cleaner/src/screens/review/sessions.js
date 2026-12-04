@@ -106,7 +106,7 @@ export function sessions(ctx, result) {
       return;
     }
     if (READ_PANES.has(pane) && state.phase !== "ready") {
-      run.textContent = "Waiting for folders…";
+      run.textContent = state.phase === "stopped" ? "No folders" : "Waiting for folders…";
       return;
     }
     const approval = state.approval(pane);

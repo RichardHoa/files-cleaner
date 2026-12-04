@@ -11,11 +11,10 @@ mod downloads;
 mod menu;
 mod models;
 
-use files_cleaner_core::write_atomically;
 use files_cleaner_core::{
     self as core, Config, DuplicateChoice, DuplicateGroup, DuplicateProgress, Plan, RecentScanRoot,
     RunProgress, ScanProgress, ScanResult, SessionDetails, SessionPage, SettingChange,
-    SuggestedFolderChoice, Summary, SystemTrash, EXAMPLE_CONFIG,
+    SuggestedFolderChoice, Summary, SystemTrash,
 };
 use files_cleaner_grouping::{self as grouping, CardStore, Grouping, LlamaModels};
 use serde::{Deserialize, Serialize};
@@ -25,13 +24,10 @@ use tauri_plugin_opener::OpenerExt;
 
 use models::GroupingModels;
 
-const CONFIG_FILE_NAME: &str = "config.json";
+const SETTINGS_FILE_NAME: &str = "settings.json";
 const SESSIONS_FOLDER_NAME: &str = "sessions";
-const RECENT_FILE_NAME: &str = "recent-scan-roots.json";
 const MODELS_FOLDER_NAME: &str = "grouping-models";
-const ONBOARDING_FILE_NAME: &str = "onboarding.json";
 const CARDS_FOLDER_NAME: &str = "grouping-cards";
-const READING_PACE_FILE_NAME: &str = "reading-pace.json";
 #[cfg(target_os = "macos")]
 const PDFIUM_LIBRARY: &str = "pdfium/libpdfium.dylib";
 #[cfg(target_os = "windows")]
@@ -121,27 +117,15 @@ fn app_data_path(app: &AppHandle, name: &str) -> Result<PathBuf, CommandError> {
         .join(name))
 }
 
-fn config_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
-    app_data_path(app, CONFIG_FILE_NAME)
-}
-
-/// Writes the example config on first launch.
-fn read_or_create(path: &Path) -> Result<String, CommandError> {
-    if !path.exists() {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder).map_err(CommandError::new)?;
-        }
-        write_atomically(path, EXAMPLE_CONFIG.as_bytes()).map_err(CommandError::new)?;
-    }
-    fs::read_to_string(path).map_err(CommandError::new)
+fn settings_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
+    app_data_path(app, SETTINGS_FILE_NAME)
 }
 
 /// Read afresh, so every command sees the latest saved settings.
 fn read_config(app: &AppHandle) -> Result<LoadedConfig, CommandError> {
-    let path = config_path(app)?;
-    let text = read_or_create(&path)?;
+    let path = settings_path(app)?;
     let home = app.path().home_dir().map_err(CommandError::new)?;
-    match core::load_config(&text, &home) {
+    match core::read_config(&path, &home) {
         Ok(config) => Ok(LoadedConfig { path, config }),
         Err(e) => Err(CommandError {
             message: e.message,
@@ -159,10 +143,7 @@ fn load_config(app: AppHandle) -> Result<LoadedConfig, CommandError> {
 
 #[tauri::command]
 fn reset_settings(app: AppHandle) -> Result<LoadedConfig, CommandError> {
-    let path = config_path(&app)?;
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(CommandError::new)?;
-    }
+    let path = settings_path(&app)?;
     let home = app.path().home_dir().map_err(CommandError::new)?;
     let config = core::reset_config(&path, &home).map_err(|e| CommandError::new(e.message))?;
     Ok(LoadedConfig { path, config })
@@ -180,9 +161,7 @@ fn change_setting(app: AppHandle, change: SettingChange) -> Result<LoadedConfig,
 }
 
 fn save_setting(app: &AppHandle, change: &SettingChange) -> Result<LoadedConfig, CommandError> {
-    let path = config_path(app)?;
-    // There must be a file to change.
-    read_or_create(&path)?;
+    let path = settings_path(app)?;
     let home = app.path().home_dir().map_err(CommandError::new)?;
     let config =
         core::save_config(&path, change, &home).map_err(|e| CommandError::new(e.message))?;
@@ -215,7 +194,7 @@ async fn scan(
     };
     let loaded = read_config(&app)?;
     // A list that can't be saved only loses the shortcut; the scan goes on.
-    let recorded = recent_store(&app).and_then(|store| {
+    let recorded = settings_path(&app).and_then(|store| {
         core::record_recent_scan_root(&store, &scan_root).map_err(CommandError::new)
     });
     if let Err(e) = recorded {
@@ -338,7 +317,10 @@ async fn run_plan(
 #[tauri::command]
 fn cancel_run(running: State<'_, Running>, run_id: u64) -> bool {
     let mut runs = running.0.lock().unwrap();
-    !runs.entry(run_id).or_default().swap(true, Ordering::Relaxed)
+    !runs
+        .entry(run_id)
+        .or_default()
+        .swap(true, Ordering::Relaxed)
 }
 
 /// Progress is reported the way a Run reports it. There is no Cancel.
@@ -429,24 +411,19 @@ fn forget_all_files(app: AppHandle) -> Result<(), CommandError> {
     let cards = app_data_path(&app, CARDS_FOLDER_NAME)?;
     let records = core::FileRecords {
         journal_dir: &journal_dir(&app)?,
-        recent_scan_roots: &recent_store(&app)?,
-        reading_pace: &app_data_path(&app, READING_PACE_FILE_NAME)?,
+        settings: &settings_path(&app)?,
     };
     core::forget_all_files(&records, || clear_cards(cards)).map_err(CommandError::new)
 }
 
-fn recent_store(app: &AppHandle) -> Result<PathBuf, CommandError> {
-    app_data_path(app, RECENT_FILE_NAME)
-}
-
 #[tauri::command]
 fn recent_scan_roots(app: AppHandle) -> Result<Vec<RecentScanRoot>, CommandError> {
-    Ok(core::recent_scan_roots(&recent_store(&app)?))
+    Ok(core::recent_scan_roots(&settings_path(&app)?))
 }
 
 #[tauri::command]
 fn remove_recent_scan_root(app: AppHandle, scan_root: PathBuf) -> Result<(), CommandError> {
-    core::remove_recent_scan_root(&recent_store(&app)?, &scan_root).map_err(CommandError::new)
+    core::remove_recent_scan_root(&settings_path(&app)?, &scan_root).map_err(CommandError::new)
 }
 
 fn open_scan(scans: &Scans, scan_root: &Path) -> Result<Arc<ScanResult>, CommandError> {
@@ -859,26 +836,13 @@ struct Onboarding {
 
 #[tauri::command]
 fn onboarding(app: AppHandle) -> Result<Onboarding, CommandError> {
-    let path = app_data_path(&app, ONBOARDING_FILE_NAME)?;
     // Unreadable is the same as nothing seen: the introduction shows again.
-    Ok(fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default())
+    Ok(core::read_section(&settings_path(&app)?, "onboarding").unwrap_or_default())
 }
 
 #[tauri::command]
 fn save_onboarding(app: AppHandle, onboarding: Onboarding) -> Result<(), CommandError> {
-    write_app_json(&app, ONBOARDING_FILE_NAME, &onboarding)
-}
-
-fn write_app_json(app: &AppHandle, name: &str, value: &impl Serialize) -> Result<(), CommandError> {
-    let path = app_data_path(app, name)?;
-    if let Some(folder) = path.parent() {
-        fs::create_dir_all(folder).map_err(CommandError::new)?;
-    }
-    let text = serde_json::to_string(value).map_err(CommandError::new)?;
-    write_atomically(&path, text.as_bytes()).map_err(CommandError::new)
+    core::save_section(&settings_path(&app)?, "onboarding", onboarding).map_err(CommandError::new)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -890,21 +854,19 @@ struct ReadingPace {
 
 #[tauri::command]
 fn reading_pace(app: AppHandle) -> Result<Option<f64>, CommandError> {
-    let path = app_data_path(&app, READING_PACE_FILE_NAME)?;
     // Unreadable is the same as no history: the estimate starts over.
-    let saved = fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<ReadingPace>(&bytes).ok());
+    let saved: Option<ReadingPace> = core::read_section(&settings_path(&app)?, "readingPace");
     Ok(saved.map(|pace| pace.seconds_per_file))
 }
 
 #[tauri::command]
 fn save_reading_pace(app: AppHandle, seconds_per_file: f64) -> Result<(), CommandError> {
-    write_app_json(
-        &app,
-        READING_PACE_FILE_NAME,
-        &ReadingPace { seconds_per_file },
+    core::save_section(
+        &settings_path(&app)?,
+        "readingPace",
+        ReadingPace { seconds_per_file },
     )
+    .map_err(CommandError::new)
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -935,7 +897,11 @@ pub fn run() {
                 };
                 std::process::exit(code);
             }
-            let folder = app.path().app_data_dir()?.join(MODELS_FOLDER_NAME);
+            let data = app.path().app_data_dir()?;
+            if let Err(e) = core::move_old_settings(&data.join(SETTINGS_FILE_NAME)) {
+                eprintln!("Couldn't move the old settings files: {e}");
+            }
+            let folder = data.join(MODELS_FOLDER_NAME);
             app.manage(Arc::new(GroupingModels::new(app.handle().clone(), folder)));
             menu::install(app.handle())?;
             Ok(())

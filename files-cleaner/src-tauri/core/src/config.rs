@@ -1,11 +1,13 @@
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 
-use crate::atomic_file;
 use crate::rules::{rule_problem, Rule};
+use crate::settings;
 
 pub const EXAMPLE_CONFIG: &str = r#"{
   "neverTouch": []
@@ -203,6 +205,49 @@ fn validate_grouping(raw: &RawGrouping, text: &str) -> Result<GroupingSettings, 
     })
 }
 
+/// The `config` section of the settings file; a missing file or section is
+/// the empty config. Positions in an error are in the whole file.
+pub fn read_config(path: &Path, home: &Path) -> Result<Config, ConfigError> {
+    let text = read_settings_text(path)?;
+    config_in(&text, home)
+}
+
+fn read_settings_text(path: &Path) -> Result<String, ConfigError> {
+    // The app's own settings file; no path comes from a web request.
+    // nosemgrep: rust.actix.path-traversal.tainted-path.tainted-path
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(text),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok("{}".into()),
+        Err(e) => Err(plain(&e)),
+    }
+}
+
+fn config_in(text: &str, home: &Path) -> Result<Config, ConfigError> {
+    #[derive(Deserialize)]
+    struct Settings<'a> {
+        #[serde(borrow)]
+        config: Option<&'a RawValue>,
+    }
+    let settings: Settings = serde_json::from_str(text).map_err(json_error)?;
+    let Some(section) = settings.config else {
+        return load_config("{}", home);
+    };
+    let section = section.get();
+    let offset = section.as_ptr() as usize - text.as_ptr() as usize;
+    load_config(section, home).map_err(|e| moved_by(e, &text[..offset]))
+}
+
+/// From a position in the section to one in the whole file.
+fn moved_by(mut error: ConfigError, before: &str) -> ConfigError {
+    let lines_before = before.matches('\n').count();
+    if error.line == Some(1) {
+        let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+        error.column = error.column.map(|c| c + before.len() - line_start);
+    }
+    error.line = error.line.map(|line| line + lines_before);
+    error
+}
+
 /// Untouched keys stay as written, and a change that would make the config
 /// invalid is refused before anything is written.
 pub fn save_config(
@@ -210,14 +255,14 @@ pub fn save_config(
     change: &SettingChange,
     home: &Path,
 ) -> Result<Config, ConfigError> {
-    let plain = |e: &dyn fmt::Display| ConfigError {
-        message: e.to_string(),
-        line: None,
-        column: None,
-    };
-    let text = fs::read_to_string(path).map_err(|e| plain(&e))?;
-    let current = load_config(&text, home)?;
-    let mut json: serde_json::Value = serde_json::from_str(&text).map_err(json_error)?;
+    let _saving = settings::saving();
+    let text = read_settings_text(path)?;
+    let current = config_in(&text, home)?;
+    let mut settings: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&text).map_err(json_error)?;
+    let mut json = settings
+        .remove("config")
+        .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
     let object = json
         .as_object_mut()
         .ok_or_else(|| plain(&"the config must be a JSON object"))?;
@@ -279,26 +324,31 @@ pub fn save_config(
             object.insert("sortingRules".into(), rules);
         }
     }
-    let mut saved = serde_json::to_string_pretty(&json).map_err(|e| plain(&e))?;
-    saved.push('\n');
+    let saved = serde_json::to_string(&json).map_err(|e| plain(&e))?;
     // Positions in text that was never written would only mislead.
     let config = load_config(&saved, home).map_err(|e| plain(&e.message))?;
-    write_atomically(path, &saved)?;
+    settings.insert("config".into(), json);
+    settings::write_object(path, &settings).map_err(|e| plain(&e))?;
     Ok(config)
 }
 
-/// Never reads the old file, so it works even when that is broken.
+/// Works even when the settings file is broken; its other sections are then
+/// lost, as they couldn't be read anyway.
 pub fn reset_config(path: &Path, home: &Path) -> Result<Config, ConfigError> {
-    write_atomically(path, EXAMPLE_CONFIG)?;
+    let _saving = settings::saving();
+    let mut settings = settings::read_object(path).unwrap_or_default();
+    let example = serde_json::from_str(EXAMPLE_CONFIG).expect("the example config is JSON");
+    settings.insert("config".into(), example);
+    settings::write_object(path, &settings).map_err(|e| plain(&e))?;
     load_config(EXAMPLE_CONFIG, home)
 }
 
-fn write_atomically(path: &Path, text: &str) -> Result<(), ConfigError> {
-    atomic_file::write_atomically(path, text.as_bytes()).map_err(|e| ConfigError {
+fn plain(e: &dyn fmt::Display) -> ConfigError {
+    ConfigError {
         message: e.to_string(),
         line: None,
         column: None,
-    })
+    }
 }
 
 /// As a string first: the nearest double to 0.73f32 would be saved as

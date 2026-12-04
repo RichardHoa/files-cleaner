@@ -22,6 +22,8 @@ import { foldersNote } from "./folder-panes.js";
 
 const WAIT_TEXT = "This takes a while. Feel free to switch apps.";
 const COMPUTER = thisComputer();
+// In ms. Long enough for a step that is over at once not to show at all.
+const BRIEF_WAIT = 400;
 
 const describeAnalysisProgress = ({ finished, total, current, phase }) =>
   ({
@@ -100,12 +102,13 @@ export function reading(ctx) {
   const { state, view } = ctx;
   const footer = el("div");
   let waiting = [el("h2", {}, "Suggested Folders"), el("p", { className: "pane-note muted" }, foldersNote(ctx.rootName)), el("p", { className: "status" }, "Reading the files…")];
-  // Stop reading throws away what was read: the files are then sorted as if never read.
+  // Stop reading ends the Suggested Folders: the files aren't sorted at all, not even without reading.
   let reading = false;
   let stopping = false;
   // Its place while waiting for another Scan's reading to end.
   let queued = null;
   let progressText = "Reading…";
+  let readProgress = null;
   // The Scan has ended: nothing is shown or sent any more.
   let abandoned = false;
 
@@ -125,23 +128,42 @@ export function reading(ctx) {
   /** Null once nothing is read. */
   function stage() {
     if (queued?.waiting()) return { stage: "waiting", text: "Waiting to read…" };
-    return reading ? { stage: "reading", text: progressText } : null;
+    return reading ? { stage: "reading", text: progressText, progress: readProgress } : null;
   }
 
-  /** True if the reading was stopped, which then sorts the files without it. */
+  /** True if the reading was stopped, which leaves the files unsorted until reading starts again. */
   function stopped() {
     if (!stopping) return false;
     stopping = false;
     ctx.sidebar.showProgress("");
-    groupWithoutReading();
+    const read = el("button", { type: "button", className: "primary" }, "Start reading");
+    read.addEventListener("click", analyse);
+    waitFor("stopped", [el("p", { className: "status" }, "Reading stopped. No folders suggested."), el("div", { className: "actions" }, read)]);
     return true;
   }
 
+  // Counts every change of the pane, so a brief wait shown late doesn't cover what came after it.
+  let paneChanges = 0;
+
   function waitFor(phase, nodes) {
+    paneChanges++;
     state.waitFor(phase);
     if (phase !== "reading") ctx.sidebar.showProgress("");
     waiting = [el("h2", {}, "Suggested Folders"), el("p", { className: "pane-note muted" }, foldersNote(ctx.rootName)), ...nodes];
     ctx.redraw.section("folders");
+  }
+
+  /**
+   * With every file read before, these steps are over at once, and showing each would flash the
+   * pane on its way to the folders. Coming from another pane (the models panel, Start reading), it
+   * must change at once.
+   */
+  function waitBriefly(phase, nodes) {
+    if (state.phase !== "reading") return waitFor(phase, nodes);
+    const change = ++paneChanges;
+    setTimeout(() => {
+      if (paneChanges === change && !abandoned) waitFor(phase, nodes);
+    }, BRIEF_WAIT);
   }
 
   /** In the background, so the rest of the Plan can be reviewed meanwhile. */
@@ -149,6 +171,7 @@ export function reading(ctx) {
     const place = joinLine();
     reading = true;
     progressText = "Reading…";
+    readProgress = null;
     if (place.waiting()) {
       queued = place;
       waitFor("reading", [el("p", { className: "status" }, "Waiting to read…")]);
@@ -166,7 +189,7 @@ export function reading(ctx) {
     const progress = el("p", { className: "status" }, "Reading the files…");
     const bar = progressBar();
     const estimate = estimateLine();
-    waitFor("reading", [progress, bar.node, estimate.node, el("p", { className: "note" }, WAIT_TEXT)]);
+    waitBriefly("reading", [progress, bar.node, estimate.node, el("p", { className: "note" }, WAIT_TEXT)]);
     try {
       // Not shown, the Rules' folders come with the rest.
       const ruled = await ruleFolders(ctx.scanRoot).catch(() => null);
@@ -182,7 +205,10 @@ export function reading(ctx) {
           cancelAnalysis(ctx.scanRoot).catch(() => {});
         }
         if (stopping || abandoned) return;
-        if (update.phase === "reading") progressText = `Reading ${count(update.finished)} of ${count(update.total)}`;
+        if (update.phase === "reading") {
+          progressText = `Reading ${count(update.finished)} of ${count(update.total)}`;
+          readProgress = update.total > 0 ? { finished: update.finished, total: update.total } : null;
+        }
         ctx.reportStage();
         showStatus(progress, describeAnalysisProgress(update));
         // Nothing is read while the models load, so there is nothing to measure.
@@ -208,6 +234,7 @@ export function reading(ctx) {
   }
 
   function showFolders(added) {
+    paneChanges++;
     if (view.current === "folders") ctx.show(added[0] ?? state.choices[0] ?? "left");
     else ctx.redraw.all();
   }
@@ -222,7 +249,7 @@ export function reading(ctx) {
   /** Over 5 minutes of reading should be the user's own decision. */
   async function readOrAsk() {
     reading = true;
-    waitFor("reading", [el("p", { className: "status" }, "Checking which files were read before…")]);
+    waitBriefly("reading", [el("p", { className: "status" }, "Checking which files were read before…")]);
     let toRead;
     let average;
     // Both while `reading`, so a Stop meanwhile doesn't leave the reading to start.

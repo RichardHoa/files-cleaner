@@ -32,9 +32,35 @@
   margin: var(--space-3) 0;
 }
 
-.tiles.busy .tile {
+/* An open Scan's tile still goes back to it, and the one scanning stays clear to read. */
+.tiles.busy .tile:not(.open) {
   opacity: 0.6;
   pointer-events: none;
+}
+
+/* Greyed, as its row in Scans is where it is followed. */
+.tile.working {
+  color: var(--muted);
+}
+
+.tile.working .tile-icon {
+  color: var(--muted);
+}
+
+.tile.scanning {
+  cursor: default;
+}
+
+.tile.scanning:hover {
+  border-color: var(--border);
+}
+
+.tile.open:not(.working) .tile-when {
+  color: var(--text);
+}
+
+.tile.open .tile-remove {
+  display: none;
 }
 
 .tile {
@@ -132,4 +158,50 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
+}
+
+.open-scans {
+  margin-bottom: var(--space-4);
+}
+
+.open-scan-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.open-scan-row .session-root {
+  flex: none;
+  max-width: 50%;
+}
+
+/* In the text colour, not muted, as it is what is happening now. */
+.open-scan-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.open-scan-progress {
+  width: 100%;
+  height: var(--space-1);
+  margin-bottom: 0;
+}
+
+/* Only ever fills left to right: with no total yet, it waits empty rather than sliding. */
+.open-scan-progress.indeterminate .progress-fill {
+  width: 100%;
+  animation: none;
+  transform: scaleX(0);
+}
+
+/* Still scanning, so there is no Review to open yet. */
+.open-scan.scanning {
+  cursor: default;
+}
+
+.open-scan.scanning:hover {
+  background: none;
 }

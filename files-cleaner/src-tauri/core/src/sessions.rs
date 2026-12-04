@@ -65,6 +65,18 @@ pub struct SessionOperation {
     pub reason: Option<Reason>,
     /// Not a Reason, which says why the Plan proposed it.
     pub note: Option<String>,
+    /// For a Duplicate whose copy was kept.
+    pub kept_copy: Option<KeptCopy>,
+}
+
+/// Where a Duplicate's kept copy is now: the Reason has its path from when the
+/// Plan was made, and it is the Filed Copy, which a Session may have moved since.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum KeptCopy {
+    At { path: PathBuf },
+    InTrash,
+    Unknown,
 }
 
 impl SessionOperation {
@@ -159,12 +171,27 @@ pub fn session_details(
     session_id: &str,
     journal_dir: &Path,
 ) -> Result<SessionDetails, SessionError> {
-    let session = SessionJournal::read(&Journals::open(journal_dir)?, session_id)?;
+    let journals = Journals::open(journal_dir)?;
+    let session = SessionJournal::read(&journals, session_id)?;
     let root = &session.header.scan_root;
-    let operations = session
-        .operations
-        .iter()
-        .map(|op| SessionOperation {
+    let mut done = None;
+    let mut operations = Vec::new();
+    for op in &session.operations {
+        let kept_copy = match &op.reason {
+            Some(Reason::Duplicate { kept: Some(kept) }) => {
+                let path = kept.iter().fold(root.clone(), |path, name| path.join(name));
+                if path.exists() {
+                    Some(KeptCopy::At { path })
+                } else {
+                    if done.is_none() {
+                        done = Some(done_operations(&journals)?);
+                    }
+                    Some(follow(path, done.as_deref().unwrap_or_default()))
+                }
+            }
+            _ => None,
+        };
+        operations.push(SessionOperation {
             id: op.id.clone(),
             kind: op.kind,
             source: op.source.clone(),
@@ -175,12 +202,71 @@ pub fn session_details(
             state: op.state,
             reason: op.reason.clone(),
             note: op.note.clone(),
-        })
-        .collect();
+            kept_copy,
+        });
+    }
     Ok(SessionDetails {
         info: session_info(&session),
         operations,
     })
+}
+
+struct DoneOperation {
+    source: PathBuf,
+    destination: Option<PathBuf>,
+    in_system_trash: bool,
+}
+
+/// Every Session's, oldest first. An unreadable Journal is left out, as in
+/// `list_sessions`.
+fn done_operations(journals: &Journals) -> Result<Vec<DoneOperation>, SessionError> {
+    let mut ids = journals.session_ids()?;
+    ids.sort_unstable();
+    let mut done = Vec::new();
+    for id in ids {
+        let session = match SessionJournal::read(journals, &id) {
+            Ok(session) => session,
+            Err(SessionError::BadJournal { .. }) => continue,
+            Err(e) => return Err(e),
+        };
+        done.extend(
+            session
+                .operations
+                .into_iter()
+                .filter(|op| {
+                    op.state == OperationState::Done && op.kind != OperationKind::CreateFolder
+                })
+                .map(|op| DoneOperation {
+                    source: op.source,
+                    destination: op.destination,
+                    in_system_trash: op.in_system_trash,
+                }),
+        );
+    }
+    Ok(done)
+}
+
+/// At each hop the latest Operation from that path wins, since an older one may
+/// have moved a different file that was there before.
+fn follow(mut path: PathBuf, done: &[DoneOperation]) -> KeptCopy {
+    let mut used = vec![false; done.len()];
+    loop {
+        if path.exists() {
+            return KeptCopy::At { path };
+        }
+        let Some(at) = (0..done.len())
+            .rev()
+            .find(|&i| !used[i] && done[i].source == path)
+        else {
+            return KeptCopy::Unknown;
+        };
+        used[at] = true;
+        match (&done[at].destination, done[at].in_system_trash) {
+            (_, true) => return KeptCopy::InTrash,
+            (Some(destination), false) => path = destination.clone(),
+            (None, false) => return KeptCopy::Unknown,
+        }
+    }
 }
 
 /// Journals only: no Scan Root or Trash is touched.

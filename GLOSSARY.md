@@ -77,7 +77,7 @@ One atomic file-system change: Move (possibly under a new name), Trash, or Creat
 _Avoid_: action, step, task
 
 **Reason**:
-Why the Plan proposes an Operation: a **Duplicate** (naming a Kept Copy it leaves in place, if any), a **Suggested Folder** (naming that folder) or an **Emptied Folder** (every item in it leaves, so the folder itself is offered for Trash, unticked, once those items have left). The Plan is grouped by Reason. Why an Operation was skipped or failed is not a Reason: that is its Note.
+Why the Plan proposes an Operation: a **Duplicate** (naming the group's Filed Copy, if any copy is kept), a **Suggested Folder** (naming that folder) or an **Emptied Folder** (every item in it leaves, so the folder itself is offered for Trash, unticked, once those items have left). The Plan is grouped by Reason. Why an Operation was skipped or failed is not a Reason: that is its Note.
 _Avoid_: cause, source, explanation
 
 **Note**:
