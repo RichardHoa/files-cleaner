@@ -9,7 +9,7 @@ import {
   removeRecentScanRoot,
   scanRootWarning,
 } from "../../shared/api.js";
-import { el, icon, progressBar, showWarning } from "../../shared/dom.js";
+import { el, icon, showWarning } from "../../shared/dom.js";
 import { count, relativeTime, splitPath } from "../../shared/format.js";
 import { refreshMenu, setScreenMenu, withShortcut } from "../../shared/menus.js";
 import { undoSections } from "../../shared/outcomes.js";
@@ -171,10 +171,7 @@ export function render(root, nav, start = null) {
   else if (start?.folder) startScan(start.folder);
 }
 
-/**
- * Choosing one opens its Review; one still scanning has none yet. Rows are kept from draw to draw,
- * so their progress bars glide instead of starting over at each update.
- */
+/** Choosing one opens its Review; one still scanning has none yet. How far along it is shows in its Review. */
 function openScansView(nav) {
   const list = el("ul", { className: "sessions open-scans" });
   const node = el("section", { hidden: true }, el("div", { className: "section-head" }, el("h2", {}, "Scans")), list);
@@ -182,19 +179,14 @@ function openScansView(nav) {
 
   const row = (root, name) => {
     const text = el("span", { className: "open-scan-text" });
-    const bar = progressBar("open-scan-progress");
-    const item = el(
-      "li",
-      { className: "session open-scan", title: root },
-      el("div", { className: "open-scan-row" }, el("span", { className: "session-root" }, name), text),
-      bar.node,
-    );
+    const spinner = el("span", { className: "spinner", ariaHidden: "true" });
+    const item = el("li", { className: "session open-scan", title: root }, el("div", { className: "open-scan-row" }, el("span", { className: "session-root" }, name), spinner, text));
     const open = () => item.tabIndex === 0 && nav.openScan(root);
     item.addEventListener("click", open);
     item.addEventListener("keydown", (event) => {
       if (event.key === "Enter" && event.target === item) open();
     });
-    return { item, text, bar };
+    return { item, text, spinner };
   };
 
   return {
@@ -211,16 +203,14 @@ function openScansView(nav) {
           rows.set(scan.root, row(scan.root, scan.name));
           list.append(rows.get(scan.root).item);
         }
-        const { item, text, bar } = rows.get(scan.root);
+        const { item, text, spinner } = rows.get(scan.root);
         const live = scan.stage === "scanning" && current?.root === scan.root;
         const working = WORKING.has(scan.stage);
-        const progress = live ? current.progress : scan.progress;
         item.classList.toggle("working", working);
         item.classList.toggle("scanning", scan.stage === "scanning");
         item.tabIndex = scan.stage === "scanning" ? -1 : 0;
-        text.textContent = live ? (current.cancelled ? "Stopping…" : current.line) : scan.text;
-        bar.node.hidden = !working;
-        bar.set(progress?.finished ?? 0, progress?.total ?? 0);
+        text.textContent = live && current.cancelled ? "Stopping…" : working ? "Scanning…" : scan.text;
+        spinner.hidden = !working;
       }
     },
   };

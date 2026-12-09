@@ -184,17 +184,30 @@
   font-variant-numeric: tabular-nums;
 }
 
-.open-scan-progress {
-  width: 100%;
-  height: var(--space-1);
-  margin-bottom: 0;
+.spinner {
+  flex: none;
+  width: 0.9em;
+  height: 0.9em;
+  border: 2px solid var(--border);
+  border-top-color: var(--muted);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
 }
 
-/* Only ever fills left to right: with no total yet, it waits empty rather than sliding. */
-.open-scan-progress.indeterminate .progress-fill {
-  width: 100%;
-  animation: none;
-  transform: scaleX(0);
+.spinner[hidden] {
+  display: none;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2.4s;
+  }
 }
 
 /* Still scanning, so there is no Review to open yet. */

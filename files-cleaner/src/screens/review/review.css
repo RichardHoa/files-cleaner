@@ -4,6 +4,10 @@
   font-variant-numeric: tabular-nums;
 }
 
+.reading-estimate p {
+  margin: 0;
+}
+
 .folder-split {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
@@ -378,7 +382,7 @@
   outline-offset: calc(-1 * var(--focus-width));
 }
 
-.left-kind {
+.kind-heading {
   margin: var(--space-4) 0 var(--space-1);
   font-size: var(--font-sm);
   font-weight: var(--weight-semibold);
@@ -390,7 +394,7 @@
   font-size: var(--font-sm);
 }
 
-.left-files {
+.kind-files {
   margin-bottom: var(--space-2);
 }
 

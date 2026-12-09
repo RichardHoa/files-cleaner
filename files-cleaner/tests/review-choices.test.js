@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   byKindNewestFirst,
+  kindSections,
   folderApproval,
   folderTally,
   initialChoices,
@@ -126,6 +127,17 @@ test("files left where they are go by kind, Other last, each kind newest first",
     ["Documents", ["c.pdf", "a.pdf"]],
     ["Other", ["d.xyz"]],
   ]);
+});
+
+test("a folder's files show by kind with the full count, only as many as the limit, and no heading for one kind", () => {
+  const kinds = { "a.pdf": "Documents", "b.png": "Images", "c.pdf": "Documents", "d.png": "Images" };
+  const dates = { "a.pdf": 1, "b.png": 5, "c.pdf": 3, "d.png": 9 };
+  const sections = kindSections(Object.keys(kinds), (p) => kinds[p], (p) => dates[p], 3);
+  assert.deepEqual(sections, [
+    { kind: "Documents", total: 2, files: ["c.pdf", "a.pdf"] },
+    { kind: "Images", total: 2, files: ["d.png"] },
+  ]);
+  assert.deepEqual(kindSections(["a.pdf", "c.pdf"], (p) => kinds[p], (p) => dates[p], 50), [{ kind: null, total: 2, files: ["c.pdf", "a.pdf"] }]);
 });
 
 function threeCopies() {

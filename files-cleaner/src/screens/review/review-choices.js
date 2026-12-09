@@ -267,3 +267,19 @@ export function byKindNewestFirst(paths, kindOf, modifiedOf) {
     .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
     .map(([kind, files]) => [kind, files.sort((a, b) => (modifiedOf(b) ?? 0) - (modifiedOf(a) ?? 0))]);
 }
+
+/**
+ * Paged across the sections in order, so a long first kind can push the later ones below "Show
+ * more"; each still counts all its files. One kind needs no heading.
+ */
+export function kindSections(paths, kindOf, modifiedOf, limit) {
+  const byKind = byKindNewestFirst(paths, kindOf, modifiedOf);
+  const sections = [];
+  let room = limit;
+  for (const [kind, files] of byKind) {
+    if (room <= 0) break;
+    sections.push({ kind: byKind.length > 1 ? kind : null, total: files.length, files: files.slice(0, room) });
+    room -= files.length;
+  }
+  return sections;
+}

@@ -63,17 +63,15 @@ function roughTime(seconds) {
 
 /** Counts down by itself each second, as progress only comes once per file. */
 function estimateLine() {
-  const node = el("p", { className: "reading-estimate muted" });
+  const node = el("div", { className: "reading-estimate muted" });
   const started = performance.now();
   const elapsed = () => (performance.now() - started) / 1000;
   let average = null;
   // The last pass is already counted within the time per file.
   let reading = null;
   const draw = () => {
-    node.textContent =
-      reading?.total > 0
-        ? describeEstimate(readingEstimate({ average, total: reading.total, finished: reading.finished, elapsed: elapsed() }), COMPUTER)
-        : "";
+    const lines = reading?.total > 0 ? describeEstimate({ average, total: reading.total, finished: reading.finished, elapsed: elapsed() }, COMPUTER) : [];
+    node.replaceChildren(...lines.map((line) => el("p", {}, line)));
   };
   readingPace()
     .then((pace) => {
@@ -265,7 +263,7 @@ export function reading(ctx) {
     if (!readingNeedsAsking({ average, toRead })) return analyse();
     waitFor("ask", []);
     const time = roughTime(readingTime({ average, toRead }));
-    const start = await askToStart(`Suggest folders for ${ctx.rootName}?`, `About ${time}. You can keep using the app.`).catch(() => false);
+    const start = await askToStart(`Suggest folders for ${ctx.rootName}?`, `Reads inside each file, on this ${COMPUTER} only, to group them by topic.\n\nAbout ${time}. You can keep using the app.`).catch(() => false);
     if (abandoned) return;
     if (start) analyse();
     else groupWithoutReading();
@@ -350,9 +348,20 @@ export function updatedAverage(average, { seconds, files }) {
   return average == null ? pace : (average + pace) / 2;
 }
 
-export function describeEstimate({ perFile, left }, computer) {
-  const seconds = Math.max(1, Math.round(perFile));
-  const minutes = Math.round(left / 60);
-  const remaining = minutes < 1 ? "less than a minute left" : `about ${minutes} min left`;
-  return `About ${seconds} s per file on this ${computer} · ${remaining}`;
+/** Two lines: how long, then why that guess. */
+export function describeEstimate({ average, total, finished, elapsed }, computer) {
+  const { perFile, left } = readingEstimate({ average, total, finished, elapsed });
+  const leftMinutes = Math.round(left / 60);
+  const remaining = leftMinutes < 1 ? "Less than a minute left" : `About ${leftMinutes} min left`;
+  const spentMinutes = Math.floor(elapsed / 60);
+  const spent = spentMinutes < 1 ? "under a minute so far" : `${spentMinutes} min so far`;
+  const basis =
+    finished >= SETTLED
+      ? average == null
+        ? "based on this read so far"
+        : "based on this read and your past ones"
+      : average == null
+        ? `first read on this ${computer}, so this is a rough guess`
+        : `based on your past reads on this ${computer}`;
+  return [`${remaining} · ${spent}`, `About ${Math.max(1, Math.round(perFile))} s per file · ${basis}`];
 }

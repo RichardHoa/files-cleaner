@@ -4,7 +4,7 @@ import { drawMore, el, icon, showStatus } from "../../shared/dom.js";
 import { count, formatDate, formatSize, plural, trashPlace } from "../../shared/format.js";
 import { showMenu } from "../../shared/menus.js";
 import { describeRule } from "../rules/rules.js";
-import { byKindNewestFirst, nameMissing, otherKeptCopies } from "./review-choices.js";
+import { byKindNewestFirst, kindSections, nameMissing, otherKeptCopies } from "./review-choices.js";
 import { fileName, FILES_SHOWN, trashedMark, UNSORTED } from "./selection.js";
 
 function basisText(folder, existingName) {
@@ -96,7 +96,7 @@ export function folderPanes(ctx) {
     const basis = el("p", { className: "folder-basis muted" });
     const location = el("select", { ariaLabel: "Location" });
     const locationError = el("p", { className: "status error folder-location-error" });
-    const list = el("ul", { className: "folder-files", ariaLabel: "Files" });
+    const list = el("div");
     const empty = el("p", { className: "note" }, "Empty");
     const more = el("div", { className: "plan-more" });
     const actions = el("button", { type: "button", className: "folder-actions", ariaLabel: "Folder actions", title: "Folder actions", ariaHasPopup: "menu" }, icon("more"));
@@ -163,7 +163,13 @@ export function folderPanes(ctx) {
       const paths = [...choice.files.keys()];
       size.textContent = ` · ${plural(paths.length, "file")} · ${formatSize(paths.reduce((sum, path) => sum + (state.sizeOf(path) ?? 0), 0))}`;
       const shown = Math.min(paths.length, limit);
-      list.replaceChildren(...paths.slice(0, shown).map(fileRow));
+      const sections = kindSections(paths, (path) => state.kindOf(path), (path) => state.modifiedOf(path), shown);
+      list.replaceChildren(
+        ...sections.flatMap(({ kind, total, files }) => [
+          ...(kind ? [el("h3", { className: "kind-heading" }, `${kind} (${count(total)})`)] : []),
+          el("ul", { className: "folder-files kind-files", ariaLabel: kind ?? "Files" }, ...files.map(fileRow)),
+        ]),
+      );
       empty.hidden = paths.length > 0;
       drawMore(more, paths.length, shown, (next) => {
         limit = next;
@@ -202,8 +208,8 @@ export function folderPanes(ctx) {
 
   function leftLists(paths, rowFor) {
     return byKindNewestFirst(paths, (path) => state.kindOf(path), (path) => state.modifiedOf(path)).flatMap(([kind, files]) => [
-      el("h3", { className: "left-kind" }, `${kind} (${count(files.length)})`),
-      el("ul", { className: "folder-files left-files" }, ...files.map(rowFor)),
+      el("h3", { className: "kind-heading" }, `${kind} (${count(files.length)})`),
+      el("ul", { className: "folder-files kind-files" }, ...files.map(rowFor)),
     ]);
   }
 
