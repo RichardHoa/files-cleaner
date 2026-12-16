@@ -4,7 +4,7 @@ This document describes the high-level architecture of files-cleaner. If you wan
 
 ## Bird's Eye View
 
-The app takes one folder (the Scan Root) and, after the user approves it, changes it in three ways: trashes duplicate copies, moves loose files into Suggested Folders, and trashes folders that end up empty. Every change is written to the Journal before it happens, so it can be undone, even after a crash.
+The app takes one folder (the Scan Root) and, after the user approves it, changes it in four ways: trashes duplicate copies, moves loose files into Suggested Folders, moves, merges or trashes what is in folders already there, and trashes Empty Folders, both those already empty and those a Session empties. Every change is written to the Journal before it happens, so it can be undone, even after a crash.
 
 ```mermaid
 flowchart LR
