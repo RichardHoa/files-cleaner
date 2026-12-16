@@ -69,7 +69,7 @@ _Avoid_: keeper rule, preference
 ### Planning
 
 **Plan**:
-The full list of proposed Operations for one Scan Root, shown grouped by Reason, one line per Operation, with the selected Operation's Reason beside it, for the user to approve or untick. The Plan is approved one part at a time, in any order: the Duplicate Groups' copies marked Trash, every Suggested Folder's files (with the files in them marked Trash), the Unsorted files marked Trash, or the Emptied Folders ticked; each approval is its own Session. Nothing happens to the files before a part is approved.
+The full list of proposed Operations for one Scan Root, shown grouped by Reason, one line per Operation, with the selected Operation's Reason beside it, for the user to approve or untick. The Plan is approved one part at a time, in any order: the Duplicate Groups' copies marked Trash, every Move into a folder, Suggested or Existing (with the files in Suggested Folders marked Trash), the Unsorted files and Existing Folders' files marked Trash, or the Empty Folders ticked; each approval is its own Session. Nothing happens to the files before a part is approved.
 _Avoid_: preview, proposal
 
 **Operation**:
@@ -77,7 +77,7 @@ One atomic file-system change: Move (possibly under a new name), Trash, or Creat
 _Avoid_: action, step, task
 
 **Reason**:
-Why the Plan proposes an Operation: a **Duplicate** (naming the group's Filed Copy, if any copy is kept), a **Suggested Folder** (naming that folder) or an **Emptied Folder** (every item in it leaves, so the folder itself is offered for Trash, unticked, once those items have left). The Plan is grouped by Reason. Why an Operation was skipped or failed is not a Reason: that is its Note.
+Why the Plan proposes an Operation: a **Duplicate** (naming the group's Filed Copy, if any copy is kept), a **Suggested Folder** (naming that folder) or an **Empty Folder** (one already empty is offered for Trash, ticked; one a Session empties is trashed at the end of that Session, as part of it). The Plan is grouped by Reason. Why an Operation was skipped or failed is not a Reason: that is its Note.
 _Avoid_: cause, source, explanation
 
 **Note**:
@@ -98,9 +98,21 @@ _Avoid_: Finder-style suffix, copy suffix
 
 ### Grouping
 
+**Kind**:
+The broad sort of file a Loose File is, told from its extension alone: Documents, Spreadsheets, Presentations, Images, Videos, Audio, Installers, Archives, Books, Fonts, Code, Calendar and contacts, or Other. The tool may propose a Suggested Folder for files of one Kind. The screens may call it "file type".
+_Avoid_: file type, category, format
+
 **Suggested Folder**:
-A folder the Plan gathers Loose Files into: made by one of the user's Rules, proposed by the tool, or added by the user. A Rule's folder holds the files it matched, however few, which are never read unless the Rule groups by meaning; when the Rule puts its files into one named folder, the tool may place other read files in it too. For the rest, the tool proposes one only for files that share a topic (at least half of them, and at least two) or for files of one kind it never reads, such as images (or of any kind, without the Grouping Models), and names it after that topic or kind; read files that share no topic are left where they are. It goes into the existing folder it matched or the user picked, a new folder in the Scan Root (the default) or somewhere else the user picks on the same disk. Trashing all its files is done by marking them Trash, never as where it goes. The user can merge one into another, or not make it at all: all its files go to Unsorted, keeping their marks Trash, and it goes away; it also goes away once nothing is left in it. Moving files, one or many, takes only the ones not marked Trash; a mark Trash belongs to the file, wherever it's listed. A Suggested Folder always has a name: leaving the name empty never means "trash".
+A folder the Plan gathers Loose Files into: made by one of the user's Rules, proposed by the tool, or added by the user. A Rule's folder holds the files it matched, however few, which are never read unless the Rule groups by meaning; when the Rule puts its files into one named folder, the tool may place other read files in it too. For the rest, the tool proposes one only for files that share a topic (at least half of them, and at least two) or for files of one kind it never reads, such as images (or of any kind, without the Grouping Models), and names it after that topic or kind; read files that share no topic are left where they are. It goes into the existing folder it matched or the user picked, a new folder in the Scan Root (the default) or somewhere else the user picks on the same disk. Trashing all its files is done by marking them Trash, never as where it goes. The user can merge several folders, Suggested or Existing, into one of them or into a new one, or not make it at all: all its files go to Unsorted, keeping their marks Trash, and it goes away; it also goes away once nothing is left in it. Moving files, one or many, takes only the ones not marked Trash; a mark Trash belongs to the file, wherever it's listed. A Suggested Folder always has a name: leaving the name empty never means "trash".
 _Avoid_: cluster, group, category, proposed folder
+
+**Existing Folder**:
+A folder directly in the Scan Root that the Plan doesn't create; it stays one when files are moved into it. Protected Paths and Packages are never Existing Folders. Its files, at any depth, can be marked Trash, one by one or all at once, and are trashed with Unsorted's, except a Duplicate Group's copy, which is trashed with the Duplicate Groups. They can also be moved into any other folder, landing directly in it; merging it into another folder instead moves everything in it, keeping its subfolders. Once its files are gone, the folder itself is trashed as an Empty Folder if nothing is left in it.
+_Avoid_: old folder, subfolder, current folder
+
+**Empty Folder**:
+A folder in the Scan Root holding nothing but OS Metadata Files and other Empty Folders; only the topmost of nested Empty Folders is trashed. A folder holding a hidden file is not empty. The Scan Root, Protected Paths, Packages and the folders inside them are never Empty Folders.
+_Avoid_: Emptied Folder, blank folder
 
 **Unsorted**:
 The Loose Files no Suggested Folder takes. Unsorted is not a folder: nothing is made for it, and its files stay exactly where they are. A file here can be marked Trash like any other.
@@ -125,7 +137,7 @@ The record of a Session's Operations, each written down before it happens with i
 _Avoid_: log, history file
 
 **Undo**:
-Reversing completed Operations of a Session, in reverse order, using its Journal: all of them at once, or only the ones the user picks. A file the user has emptied from the System Trash can't be recovered.
+Reversing completed Operations of a Session, in reverse order, using its Journal: all of them at once, or only the ones the user picks. An Empty Folder the Session trashed comes back first when any file that was in it is undone. A file the user has emptied from the System Trash can't be recovered.
 _Avoid_: rollback, revert, put back
 
 **Stop** (a Session):
