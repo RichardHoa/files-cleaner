@@ -33,9 +33,14 @@ export class ReviewState {
   grouping = null;
   choices = [];
   left = new LeftFiles();
-  /** Offered only once a Move has emptied them. */
+  /** The Empty Folders the scan found; one a Session empties goes in that Session instead. */
   emptied = [];
   emptiedTicked = new Set();
+  /** Existing Folders' files marked Trash, but for duplicate copies, whose mark is their fate. */
+  existingTrashed = new Set();
+  /** Each holds the files of its own still there; a file moved out goes back there when left unsorted. */
+  #existing;
+  #home = new Map();
   #root;
   #separator;
   #sizes;
@@ -47,6 +52,17 @@ export class ReviewState {
     this.#separator = separator;
     this.#sizes = new Map(result.entries.map((entry) => [entry.path, entry.size]));
     this.#modified = new Map(result.entries.map((entry) => [entry.path, entry.modified]));
+    const existing = new Map((result.folders ?? []).map((path) => [path, { kind: "existing", path, name: path.slice(path.lastIndexOf(separator) + 1), files: new Set() }]));
+    for (const { path } of result.entries) {
+      const end = path.indexOf(separator, result.root.length + separator.length);
+      const home = end === -1 ? null : existing.get(path.slice(0, end));
+      home?.files.add(path);
+      if (home) this.#home.set(path, home);
+    }
+    this.#existing = [...existing.values()].sort((a, b) => a.name.localeCompare(b.name));
+    for (const folder of this.#existing) folder.hadFiles = folder.files.size > 0;
+    this.emptied = [...(result.emptyFolders ?? [])];
+    this.emptiedTicked = new Set(this.emptied);
     this.duplicates = initialDuplicates(duplicateGroups);
     this.duplicateOf = new Map(this.duplicates.flatMap((duplicate) => duplicate.group.copies.map((copy) => [copy.path, duplicate])));
     // Only the first copy is read, so any other is looked up through it.
@@ -145,6 +161,78 @@ export class ReviewState {
     this.duplicates = this.duplicates.filter((duplicate) => duplicate.copies.size > 1);
   }
 
+  /**
+   * A folder a Suggested Folder adds files to is listed as that Suggested Folder instead. One whose
+   * files all leave in the Plan is gone from the list, as it will be trashed once they have.
+   */
+  existingFolders() {
+    const addedTo = new Set(this.choices.filter((choice) => choice.choice === "addTo" && choice.section !== "existing").map((choice) => choice.folder.existing));
+    return this.#existing.filter((folder) => !addedTo.has(folder.path) && (!folder.hadFiles || folder.files.size > 0 || this.#arriving(folder)?.files.size > 0));
+  }
+
+  /** The files it holds now and those the Plan moves into it. */
+  existingFiles(folder) {
+    return [...folder.files, ...(this.#arriving(folder)?.files.keys() ?? [])];
+  }
+
+  /** Holds the files moved into an Existing Folder, which stays listed as one. */
+  #arriving(folder) {
+    return this.choices.find((choice) => choice.section === "existing" && choice.folder.existing === folder.path) ?? null;
+  }
+
+  #receiving(folder) {
+    const found = this.choices.find((choice) => choice.choice === "addTo" && choice.folder.existing === folder.path);
+    if (found) return found;
+    const choice = addFolder(this.choices, folder.name, folder.path);
+    choice.section = "existing";
+    return choice;
+  }
+
+  existingMarked(path) {
+    const arriving = this.choices.find((choice) => choice.section === "existing" && choice.files.has(path));
+    if (arriving) return arriving.files.get(path) === "trash";
+    const duplicate = this.duplicateOf.get(path);
+    return duplicate ? duplicate.copies.get(path) === "trash" : this.existingTrashed.has(path);
+  }
+
+  /** A mark Trash belongs to the file, so a duplicate copy's is its fate in the Duplicates too. */
+  markExisting(paths, trashed) {
+    for (const path of paths) {
+      const arriving = this.choices.find((choice) => choice.section === "existing" && choice.files.has(path));
+      const duplicate = this.duplicateOf.get(path);
+      if (arriving) arriving.files.set(path, trashed ? "trash" : "inFolder");
+      else if (duplicate) this.setCopy(duplicate, path, trashed ? "trash" : "keep");
+      else if (trashed) this.existingTrashed.add(path);
+      else this.existingTrashed.delete(path);
+    }
+  }
+
+  /** Where it sits now is its home, so it is marked there. */
+  #marked(path) {
+    return this.#home.get(path)?.files.has(path) ? this.existingMarked(path) : markedTrash(this.choices, this.left, path);
+  }
+
+  markAll(choice, trashed) {
+    for (const path of choice.files.keys()) choice.files.set(path, trashed ? "trash" : "inFolder");
+  }
+
+  /**
+   * Only in the Existing Folders listed, as one a Suggested Folder adds to isn't trashed from here.
+   * A duplicate copy is left to the Duplicates part, or it would be counted on both buttons.
+   */
+  #existingMarkedPaths() {
+    return this.existingFolders().flatMap((folder) => [...folder.files].filter((path) => this.existingTrashed.has(path)));
+  }
+
+  /** Not one the Plan moves files into, or it would be gone before they arrive. */
+  emptyFolders() {
+    const into = this.choices
+      .filter((choice) => choice.files.size > 0)
+      .map((choice) => (choice.choice === "addTo" ? choice.folder.existing : choice.choice === "createIn" ? choice.elsewhere : null))
+      .filter(Boolean);
+    return this.emptied.filter((folder) => !into.some((path) => path === folder || path.startsWith(folder + this.#separator)));
+  }
+
   /** What the pane's button would run, as one Session, and the button's label. */
   approval(pane) {
     const none = { duplicates: [], folders: [], emptied: [], blocked: false };
@@ -156,10 +244,11 @@ export class ReviewState {
     }
     if (pane === "folders") return { ...none, ...folderApproval(this.choices, this.#separator) };
     if (pane === "left") {
-      const n = this.left.trashed.size;
-      return { ...none, folders: planChoices([], this.left), label: n > 0 ? `Trash ${plural(n, "file")}` : "No files marked Trash", count: n };
+      const existing = this.#existingMarkedPaths();
+      const n = new Set([...this.left.trashed, ...existing]).size;
+      return { ...none, folders: planChoices([], this.left, existing), label: n > 0 ? `Trash ${plural(n, "file")}` : "No files marked Trash", count: n };
     }
-    const ticked = this.emptied.filter((op) => this.emptiedTicked.has(op.id)).map((op) => op.source);
+    const ticked = this.emptyFolders().filter((folder) => this.emptiedTicked.has(folder));
     const label = ticked.length > 0 ? `Trash ${plural(ticked.length, "empty folder")}` : "No folders ticked";
     return { ...none, emptied: ticked, label, count: ticked.length };
   }
@@ -177,8 +266,6 @@ export class ReviewState {
     const moved = outcomes.filter((outcome) => outcome.kind === "move" && outcome.destination);
     for (const { source, destination } of moved) this.#relocate(source, destination);
     this.gone(outcomes.filter((outcome) => outcome.kind !== "createFolder").map((outcome) => outcome.source));
-    const ran = new Set(outcomes.map((outcome) => outcome.operationId));
-    this.setEmptied(this.emptied.filter((op) => !ran.has(op.id)));
   }
 
   #relocate(from, to) {
@@ -199,7 +286,14 @@ export class ReviewState {
   /** A Session moved or trashed these and they stayed so: they're no longer where the Review has them. */
   gone(paths) {
     const gone = new Set(paths);
-    for (const path of gone) this.left.delete(path);
+    for (const path of gone) {
+      this.left.delete(path);
+      this.existingTrashed.delete(path);
+      for (const folder of this.#existing) folder.files.delete(path);
+    }
+    this.#existing = this.#existing.filter((folder) => !gone.has(folder.path) && (!folder.hadFiles || folder.files.size > 0));
+    const inside = (folder) => [...gone].some((path) => folder === path || folder.startsWith(path + this.#separator));
+    this.emptied = this.emptied.filter((folder) => !inside(folder));
     for (const choice of [...this.choices]) {
       const had = [...gone].filter((path) => choice.files.delete(path)).length > 0;
       if (had && choice.files.size === 0) this.leaveUnsorted(choice);
@@ -236,39 +330,101 @@ export class ReviewState {
     return addFolder(this.choices);
   }
 
+  /** `to` is a Suggested Folder, an Existing Folder, or null for where the file was. */
   move(paths, to) {
-    for (const path of paths) moveFile(this.choices, this.left, path, to);
+    for (const path of paths) this.#moveOne(path, to);
   }
 
-  /** `onto` is a sidebar item: a Suggested Folder or "left". */
+  #moveOne(path, to) {
+    if (this.#marked(path)) return;
+    const home = this.#home.get(path);
+    const target = to?.kind === "existing" ? (to === home ? null : this.#receiving(to)) : to;
+    if (!home) return moveFile(this.choices, this.left, path, target);
+    for (const choice of this.choices) {
+      choice.files.delete(path);
+      choice.under.delete(path);
+    }
+    home.files.delete(path);
+    if (target) target.files.set(path, "inFolder");
+    else home.files.add(path);
+  }
+
+  /** `onto` is a sidebar item: a Suggested Folder, an Existing Folder or "left". */
   drop(paths, onto) {
     this.move(paths, onto === "left" ? null : onto);
   }
 
   moveToOther(paths, folder, separator) {
-    return moveToOtherFolder(this.choices, this.left, paths, folder, separator);
+    const existing = this.#existing.find((candidate) => candidate.path === folder);
+    if (existing) {
+      this.move(paths, existing);
+      return this.#receiving(existing);
+    }
+    return moveToOtherFolder(
+      this.choices,
+      this.left,
+      paths,
+      folder,
+      separator,
+      (path, to) => this.#moveOne(path, to),
+      (path) => this.#marked(path),
+    );
   }
 
-  merge(from, into) {
-    mergeFolder(this.choices, this.duplicates, from, into);
+  /** Into a Suggested Folder or an Existing Folder; the one it ends up in is returned. */
+  merge(sources, into) {
+    const target = into.kind === "existing" ? this.#receiving(into) : into;
+    for (const from of sources) {
+      if (from === into || from === target) continue;
+      if (from.kind === "existing") this.#mergeExisting(from, target);
+      else mergeFolder(this.choices, this.duplicates, from, target);
+    }
+    return target;
   }
 
+  /**
+   * Everything in it moves, keeping its subfolders, with its marks. A duplicate copy marked Trash
+   * stays, as the Duplicates trash it where it is.
+   */
+  #mergeExisting(folder, target) {
+    const arriving = this.#arriving(folder);
+    if (arriving && arriving !== target) mergeFolder(this.choices, this.duplicates, arriving, target);
+    for (const path of [...folder.files]) {
+      if (this.duplicateOf.get(path)?.copies.get(path) === "trash") continue;
+      folder.files.delete(path);
+      this.left.delete(path);
+      target.files.set(path, this.existingTrashed.has(path) ? "trash" : "inFolder");
+      this.existingTrashed.delete(path);
+      const parts = path.slice(folder.path.length + this.#separator.length).split(this.#separator).slice(0, -1);
+      if (parts.length > 0) target.under.set(path, parts);
+    }
+  }
+
+  /** An Existing Folder's files go back into it, with their marks. */
   leaveUnsorted(choice) {
+    for (const [path, file] of choice.files) {
+      const home = this.#home.get(path);
+      if (!home) continue;
+      choice.files.delete(path);
+      home.files.add(path);
+      if (file === "trash") this.existingTrashed.add(path);
+    }
     leaveUnsorted(this.choices, this.left, this.duplicates, choice);
   }
 
+  markFolders(folders, trashed) {
+    for (const folder of folders) {
+      if (folder.kind === "existing") this.markExisting(this.existingFiles(folder), trashed);
+      else this.markAll(folder, trashed);
+    }
+  }
+
   movable(paths) {
-    return paths.filter((path) => !markedTrash(this.choices, this.left, path)).length;
+    return paths.filter((path) => !this.#marked(path)).length;
   }
 
-  /** Ticks survive, as the same folder keeps its id; new ones start unticked, as the planner has them. */
-  setEmptied(operations) {
-    this.emptied = operations;
-    this.emptiedTicked = new Set(operations.filter((op) => !op.error && (this.emptiedTicked.has(op.id) || op.ticked)).map((op) => op.id));
-  }
-
-  tickEmptied(id, ticked) {
-    if (ticked) this.emptiedTicked.add(id);
-    else this.emptiedTicked.delete(id);
+  tickEmptied(folder, ticked) {
+    if (ticked) this.emptiedTicked.add(folder);
+    else this.emptiedTicked.delete(folder);
   }
 }

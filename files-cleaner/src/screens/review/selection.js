@@ -19,12 +19,21 @@ export function selection(ctx) {
   const toolbar = el("div", { className: "review-toolbar", role: "toolbar", ariaLabel: "Selected files" }, keep, trash, moveTo, selected, dontMake, status);
   const rows = () => [...pane.querySelectorAll("[data-path]")];
   const copies = () => view.current === "duplicates";
+  const existing = () => view.current?.kind === "existing";
+
+  /** An Existing Folder whose files all left is no longer listed, so something else is shown. */
+  const shown = () => {
+    view.selection = new Set();
+    if (existing() && !state.existingFolders().includes(view.current)) ctx.show("left");
+    else ctx.redraw.pane();
+  };
 
   const move = (paths, to) => {
     state.move(paths, to);
-    view.selection = new Set();
-    ctx.redraw.pane();
+    shown();
   };
+
+  const targets = () => [...inSidebarOrder(state.choices), ...state.existingFolders()].filter((folder) => folder !== view.current);
 
   /** Goes through a Suggested Folder, so the move is part of the Plan. Another disk is refused. */
   const moveToOther = async (paths) => {
@@ -35,7 +44,7 @@ export function selection(ctx) {
         showStatus(status, `“${fileName(folder)}” is on another disk. Pick a folder on the same disk.`, true);
       } else if (folder) {
         state.moveToOther(paths, folder, pathSeparator);
-        view.selection = new Set();
+        return shown();
       }
     } catch (error) {
       showStatus(status, describeError(error), true);
@@ -46,6 +55,7 @@ export function selection(ctx) {
   const isTrashed = (path) => {
     if (copies()) return state.duplicateOf.get(path).copies.get(path) === "trash";
     if (view.current === "left") return state.left.trashed.has(path);
+    if (existing()) return state.existingMarked(path);
     return view.current.files.get(path) === "trash";
   };
 
@@ -54,6 +64,7 @@ export function selection(ctx) {
     for (const path of paths) {
       if (copies()) state.setCopy(state.duplicateOf.get(path), path, trashed ? "trash" : "keep");
       else if (view.current === "left") state.trashLeft(path, trashed);
+      else if (existing()) state.markExisting([path], trashed);
       else state.setFile(view.current, path, trashed ? "trash" : "inFolder");
     }
     ctx.redraw.pane();
@@ -65,7 +76,7 @@ export function selection(ctx) {
   const pickTarget = (paths) =>
     folderPicker({
       title: moveLabel(paths),
-      folders: inSidebarOrder(state.choices).filter((choice) => choice !== view.current),
+      folders: targets(),
       label: displayName,
       pick: (target) => move(paths, target),
       extra: [
@@ -79,8 +90,7 @@ export function selection(ctx) {
     // The dragged row is redrawn away, so its dragend may never come.
     view.dragging = false;
     state.drop([...view.selection], onto);
-    view.selection = new Set();
-    ctx.redraw.pane();
+    shown();
   };
 
   moveTo.addEventListener("click", () => pickTarget([...view.selection]));
@@ -125,7 +135,7 @@ export function selection(ctx) {
 
   /** "Leave unsorted" comes last and apart, as it makes no folder. */
   const moveTargets = (paths) => [
-    ...state.choices.filter((choice) => choice !== view.current).map((target) => ({ label: displayName(target), action: () => move(paths, target) })),
+    ...targets().map((target) => ({ label: displayName(target), action: () => move(paths, target) })),
     { label: "Other folder…", action: () => moveToOther(paths) },
     ...(view.current === "left" ? [] : [{ separator: true }, { label: LEAVE_UNSORTED, action: () => move(paths, null) }]),
   ];

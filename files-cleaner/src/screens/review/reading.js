@@ -19,6 +19,7 @@ import { count, plural } from "../../shared/format.js";
 import { groupingModelsPanel, thisComputer } from "../../shared/models-panel.js";
 import { warningBlock } from "../../shared/outcomes.js";
 import { foldersNote } from "./folder-panes.js";
+import { inSidebarOrder } from "./review-choices.js";
 
 const WAIT_TEXT = "This takes a while. Feel free to switch apps.";
 const COMPUTER = thisComputer();
@@ -233,7 +234,9 @@ export function reading(ctx) {
 
   function showFolders(added) {
     paneChanges++;
-    if (view.current === "folders") ctx.show(added[0] ?? state.choices[0] ?? "left");
+    if (view.current === "folders") ctx.show(added[0] ?? inSidebarOrder(state.choices)[0] ?? "left");
+    // The Rules' folders may be shown already, and the rest of the reading can add to this one.
+    else if (view.current?.kind === "existing" && !state.existingFolders().includes(view.current)) ctx.show("left");
     else ctx.redraw.all();
   }
 

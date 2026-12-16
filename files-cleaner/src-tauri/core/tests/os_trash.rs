@@ -8,7 +8,7 @@ use common::{
     build_plan, drop_outcomes, empty_config, journal_dir, real_path, run, scan_root, undo, write,
     FakeTrash,
 };
-use files_cleaner_core::{self as core, scan, session_details, OperationState, Plan};
+use files_cleaner_core::{self as core, scan, session_details, OperationState, Plan, Reason};
 
 fn folder_with_copies(root: &Path) {
     for (path, secs) in [
@@ -31,8 +31,12 @@ fn plan_for(root: &Path) -> Plan {
     build_plan(&scan(root, &config).unwrap(), &config)
 }
 
+/// The copies only: the folders they empty are covered in `safety.rs`.
 fn ticked(plan: &Plan) -> Vec<String> {
-    let ticked = plan.operations.iter().filter(|op| op.ticked);
+    let ticked = plan
+        .operations
+        .iter()
+        .filter(|op| op.ticked && op.reason != Reason::EmptiedFolder);
     ticked.map(|op| op.id.clone()).collect()
 }
 

@@ -513,6 +513,7 @@
 .duplicate-copy.trash .duplicate-copy-folder,
 .duplicate-copy.trash .folder-file-date {
   color: var(--muted);
+  text-decoration: line-through;
 }
 
 .duplicate-copy .folder-file-date {

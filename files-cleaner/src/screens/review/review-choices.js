@@ -130,6 +130,8 @@ export function initialChoices(folders) {
     choice: folder.existing ? "addTo" : "createHere",
     elsewhere: null,
     files: new Map(folder.files.map((path) => [path, "inFolder"])),
+    // The subfolders a file keeps inside it, when a whole folder was merged into it.
+    under: new Map(),
   }));
 }
 
@@ -150,6 +152,7 @@ function dropFolder(choices, duplicates, choice, to) {
 /** Each file keeps the choice made on it. */
 export function mergeFolder(choices, duplicates, from, into) {
   for (const [path, file] of from.files) into.files.set(path, file);
+  for (const [path, parts] of from.under) into.under.set(path, parts);
   // Its files no longer share what the tool grouped them by.
   into.folder = { ...into.folder, basis: null };
   dropFolder(choices, duplicates, from, into);
@@ -217,24 +220,38 @@ export const markedTrash = (choices, left, path) => Boolean(left.trashed?.has(pa
 /** A file marked Trash stays where it is, with its mark. */
 export function moveFile(choices, left, path, to) {
   if (markedTrash(choices, left, path)) return;
-  for (const choice of choices) choice.files.delete(path);
+  for (const choice of choices) {
+    choice.files.delete(path);
+    choice.under.delete(path);
+  }
   left.delete(path);
   if (to) to.files.set(path, "inFolder");
   else left.add(path);
 }
 
-/** Null when nothing moved: files already in `folder` or marked Trash stay put. */
-export function moveToOtherFolder(choices, left, paths, folder, separator) {
-  const unmarked = paths.filter((path) => !markedTrash(choices, left, path));
+/**
+ * Null when nothing moved: files already in `folder` or marked Trash stay put. `move` and `marked`
+ * stand in for files that aren't loose.
+ */
+export function moveToOtherFolder(
+  choices,
+  left,
+  paths,
+  folder,
+  separator,
+  move = (path, to) => moveFile(choices, left, path, to),
+  marked = (path) => markedTrash(choices, left, path),
+) {
+  const unmarked = paths.filter((path) => !marked(path));
   const moving = unmarked.filter((path) => splitPath(path, separator).parent !== folder);
   for (const path of unmarked) {
-    if (!moving.includes(path)) moveFile(choices, left, path, null);
+    if (!moving.includes(path)) move(path, null);
   }
   if (moving.length === 0) return null;
   // A Disk Root has no name of its own, and a Suggested Folder needs one.
   const { name, parent } = splitPath(folder, separator);
   const to = choices.find((choice) => choice.choice === "addTo" && choice.folder.existing === folder) ?? addFolder(choices, parent ? name : "Disk Root", folder);
-  for (const path of moving) moveFile(choices, left, path, to);
+  for (const path of moving) move(path, to);
   return to;
 }
 
@@ -249,9 +266,11 @@ const planChoice = (choice) =>
       : { type: choice.choice };
 
 /** Folders with no files are left out, so no empty folder is made. */
-export function planChoices(choices, left = new LeftFiles()) {
-  const folders = choices.filter((choice) => choice.files.size > 0).map((choice) => ({ name: choice.name, choice: planChoice(choice), files: [...choice.files] }));
-  const trashed = [...left.trashed];
+export function planChoices(choices, left = new LeftFiles(), alsoTrashed = []) {
+  const folders = choices
+    .filter((choice) => choice.files.size > 0)
+    .map((choice) => ({ name: choice.name, choice: planChoice(choice), files: [...choice.files], ...(choice.under?.size > 0 ? { under: [...choice.under] } : {}) }));
+  const trashed = [...new Set([...left.trashed, ...alsoTrashed])];
   return [...folders, ...(trashed.length > 0 ? [{ name: LEFT_NAME, choice: { type: "trashAll" }, files: trashed.map((path) => [path, "inFolder"]) }] : [])];
 }
 

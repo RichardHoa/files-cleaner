@@ -59,32 +59,74 @@ export function folderPanes(ctx) {
     ];
   }
 
-  /** Only after a Move, as only then are the folders really empty. */
+  const existingShown = new WeakMap();
+
+  /** Its files are shown from the folder down, as they may sit several folders deep. */
+  function existingPanel(folder) {
+    const paths = state.existingFiles(folder).sort();
+    const shown = Math.min(paths.length, existingShown.get(folder) ?? FILES_SHOWN);
+    const inside = folder.path.length + pathSeparator.length;
+    const row = (path) => {
+      const trashed = state.existingMarked(path);
+      // Its mark is its fate in the Duplicates, which trash it, so the row says where it comes from.
+      const copy = trashed && state.duplicateOf.has(path);
+      const node = el(
+        "li",
+        { className: "folder-file" },
+        el("div", { className: "folder-file-text" }, el("span", { className: "folder-file-name", title: path }, path.startsWith(folder.path + pathSeparator) ? path.slice(inside).split(pathSeparator).join("/") : fileName(path))),
+        el(
+          "span",
+          { className: "folder-file-end" },
+          copy ? el("span", { className: "muted", title: "Trashed with the Duplicates" }, "Duplicate") : "",
+          trashed ? trashedMark() : "",
+          el("span", { className: "muted folder-file-date" }, formatDate(state.modifiedOf(path))),
+        ),
+      );
+      node.classList.toggle("out", trashed);
+      return ctx.selection.selectable(node, path);
+    };
+    const actions = el("button", { type: "button", className: "folder-actions", ariaLabel: "Folder actions", title: "Folder actions", ariaHasPopup: "menu" }, icon("more"));
+    actions.addEventListener("click", () => showMenu(ctx.sidebar.existingMenuItems(folder)));
+    const more = el("div", { className: "plan-more" });
+    drawMore(more, paths.length, shown, (limit) => {
+      existingShown.set(folder, limit);
+      ctx.redraw.pane();
+    });
+    return [
+      el("div", { className: "folder-panel-head" }, icon("folder"), el("h2", {}, `${folder.name} (${count(paths.length)})`), actions),
+      el("p", { className: "pane-note muted" }, `Already in ${ctx.rootName}. Its files stay unless you move or trash them.`),
+      paths.length > 0 ? el("ul", { className: "folder-files", ariaLabel: folder.name }, ...paths.slice(0, shown).map(row)) : el("p", { className: "note" }, "Empty"),
+      more,
+    ];
+  }
+
+  /** Folders that were empty when scanned; one a Session empties is trashed in that Session. */
   function emptiedPanel() {
-    const row = (op) => {
-      const name = `${op.relativePath.join("/")}/`;
+    const inside = ctx.scanRoot.length + pathSeparator.length;
+    const row = (folder) => {
+      const name = `${folder.slice(inside).split(pathSeparator).join("/")}/`;
       const tick = el("input", {
         type: "checkbox",
         className: "duplicate-copy-keep",
-        checked: state.emptiedTicked.has(op.id),
-        disabled: Boolean(op.error) || view.running,
+        checked: state.emptiedTicked.has(folder),
+        disabled: view.running,
         ariaLabel: `Trash ${name}`,
       });
       tick.addEventListener("change", () => {
-        state.tickEmptied(op.id, tick.checked);
+        state.tickEmptied(folder, tick.checked);
         ctx.redraw.all();
       });
       return el(
         "li",
         { className: "folder-file" },
-        el("span", { className: "folder-file-name", title: op.error ?? op.source }, name),
+        el("span", { className: "folder-file-name", title: folder }, name),
         el("label", { className: "duplicate-copy-keep-area" }, tick),
       );
     };
     return [
-      el("h2", {}, "Emptied Folders"),
-      el("p", { className: "pane-note muted" }, `The move left these empty. Tick the ones to send to the ${trashPlace(pathSeparator)}.`),
-      el("ul", { className: "folder-files", ariaLabel: "Emptied Folders" }, ...state.emptied.map(row)),
+      el("h2", {}, "Empty Folders"),
+      el("p", { className: "pane-note muted" }, `Nothing in them. Ticked ones go to the ${trashPlace(pathSeparator)}.`),
+      el("ul", { className: "folder-files", ariaLabel: "Empty Folders" }, ...state.emptyFolders().map(row)),
     ];
   }
 
@@ -213,5 +255,5 @@ export function folderPanes(ctx) {
     ]);
   }
 
-  return { panel, drawName: (choice) => panel(choice).drawName(), leftPanel, emptiedPanel };
+  return { panel, drawName: (choice) => panel(choice).drawName(), leftPanel, emptiedPanel, existingPanel };
 }

@@ -79,7 +79,7 @@ fn snapshot(root: &Path) -> BTreeMap<String, Option<String>> {
 }
 
 #[test]
-fn a_folder_the_plan_empties_is_offered_for_trash_unticked() {
+fn a_folder_the_plan_empties_is_trashed_last_in_the_same_session() {
     let dir = scan_root();
     with_copies(
         dir.path(),
@@ -100,7 +100,7 @@ fn a_folder_the_plan_empties_is_offered_for_trash_unticked() {
         .find(|op| op.reason == Reason::EmptiedFolder)
         .unwrap();
     assert_eq!(op.kind, OperationKind::Trash);
-    assert!(!op.ticked);
+    assert!(op.ticked);
     assert_eq!(op.error, None);
     assert_eq!(
         plan.operations.last().unwrap().id,
@@ -142,6 +142,7 @@ fn a_folder_files_move_into_is_not_emptied() {
     let talk = write(dir.path(), "inbox/talk.pptx", "talk");
     let config = empty_config(dir.path());
     let folder = |name: &str, choice, file| SuggestedFolderChoice {
+        under: Vec::new(),
         name: name.to_string(),
         choice,
         files: vec![(real_path(file), FileChoice::InFolder)],
@@ -235,7 +236,7 @@ fn an_emptied_folder_with_something_new_in_it_is_skipped_at_run_time() {
 }
 
 #[test]
-fn undoing_the_files_first_then_the_emptied_folder_merges_it_back() {
+fn undoing_one_file_brings_the_folder_it_emptied_back_first() {
     let dir = scan_root();
     with_copies(dir.path(), &["old/copy.txt"]);
     write(dir.path(), "old/Thumbs.db", "thumbs");
@@ -250,16 +251,14 @@ fn undoing_the_files_first_then_the_emptied_folder_merges_it_back() {
         .find(|op| op.relative_path.join("/") == "old/copy.txt")
         .unwrap();
 
-    // Restoring the file alone makes `old` again.
-    undo_operations(
+    let undone = undo_operations(
         summary.session_id.as_deref().unwrap(),
-        &[copy.id.clone()],
+        std::slice::from_ref(&copy.id),
         journal.path(),
     )
     .unwrap();
-    let undone = undo(summary.session_id.as_deref().unwrap(), journal.path()).unwrap();
 
-    assert_eq!(undone.done.len(), 1, "{undone:?}");
+    assert_eq!(undone.done.len(), 2, "{undone:?}");
     assert_eq!(snapshot(dir.path()), before);
 }
 
@@ -347,6 +346,8 @@ fn undoing_an_older_session_skips_what_a_newer_one_moved_on_and_undoes_the_rest(
 fn undoing_an_older_session_skips_a_place_a_newer_one_filled() {
     let dir = scan_root();
     write(dir.path(), "inbox/report.pdf", "first");
+    // So the first Session doesn't empty the folder and trash it.
+    write(dir.path(), "inbox/keep.txt", "stays");
     let journal = journal_dir();
     let plan = folder_plan(
         dir.path(),

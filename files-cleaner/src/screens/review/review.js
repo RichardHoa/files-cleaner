@@ -2,7 +2,7 @@
 // import one another, so each can be read alone.
 import { pathSeparator } from "../../shared/api.js";
 import { el } from "../../shared/dom.js";
-import { plural, splitPath } from "../../shared/format.js";
+import { splitPath } from "../../shared/format.js";
 import { seen } from "../../shared/introduction.js";
 import { refreshMenu, setScreenMenu } from "../../shared/menus.js";
 import { duplicatesPane } from "./duplicates-pane.js";
@@ -20,7 +20,7 @@ export async function render(root, appNav, result, duplicateGroups, scan) {
   const state = new ReviewState(result, duplicateGroups, pathSeparator);
   const view = {
     // "duplicates", "folders" (until they're ready), "left", "emptied", "picked" (several folders
-    // selected), or a Suggested Folder's choice.
+    // selected), a Suggested Folder's choice, or an Existing Folder.
     current: state.duplicates.length > 0 ? "duplicates" : "folders",
     picked: new Set(),
     // Where a Shift-click selects from.
@@ -41,7 +41,7 @@ export async function render(root, appNav, result, duplicateGroups, scan) {
     multiSelectSeen: true,
   };
 
-  const show = (to, picked = state.choices.includes(to) ? new Set([to]) : new Set()) => {
+  const show = (to, picked = state.choices.includes(to) || to?.kind === "existing" ? new Set([to]) : new Set()) => {
     view.current = to;
     view.picked = picked;
     if (picked.size === 1) view.pickAnchor = to;
@@ -97,7 +97,10 @@ export async function render(root, appNav, result, duplicateGroups, scan) {
     const { toolbar } = ctx.selection;
     const focused = toolbar.contains(document.activeElement) ? document.activeElement : null;
     const focusedPath = document.activeElement?.closest?.(".folder-pane [data-path]")?.dataset.path;
-    if (state.choices.includes(view.current)) {
+    if (view.current?.kind === "existing") {
+      ctx.pane.replaceChildren(toolbar, ...ctx.folders.existingPanel(view.current));
+      changed();
+    } else if (state.choices.includes(view.current)) {
       const panel = ctx.folders.panel(view.current);
       ctx.pane.replaceChildren(toolbar, panel.node);
       panel.draw();
@@ -107,7 +110,7 @@ export async function render(root, appNav, result, duplicateGroups, scan) {
         folders: ctx.reading.waiting,
         left: () => [toolbar, ...ctx.folders.leftPanel()],
         emptied: ctx.folders.emptiedPanel,
-        picked: () => [el("p", { className: "note" }, `${plural(view.picked.size, "folder")} selected`)],
+        picked: ctx.sidebar.pickedPanel,
       };
       ctx.pane.replaceChildren(...sections[view.current]());
       changed();

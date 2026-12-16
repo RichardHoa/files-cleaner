@@ -3,6 +3,7 @@ import { el, icon, showStatus } from "../../shared/dom.js";
 import { count, plural } from "../../shared/format.js";
 import { showMenu } from "../../shared/menus.js";
 import { folderTally, foldersBySection, inSidebarOrder, nameMissing, trashedCopiesIn } from "./review-choices.js";
+import { folderPicker } from "./folder-picker.js";
 import { clickSelection, displayName, DONT_MAKE, UNSORTED } from "./selection.js";
 
 const WAITING_ON_USER = { offer: "Download models", ask: "Waiting for you" };
@@ -10,32 +11,52 @@ const WAITING_ON_USER = { offer: "Download models", ask: "Waiting for you" };
 export function sidebar(ctx) {
   const { state, view } = ctx;
   const node = el("nav", { className: "folder-sidebar", ariaLabel: "Plan" });
+  const listed = () => [...inSidebarOrder(state.choices), ...state.existingFolders()];
+  const isFolder = (section) => listed().includes(section);
   const newFolder = el(
     "button",
     { type: "button", className: "folder-sidebar-item folder-sidebar-new" },
     icon("plus"),
     el("span", { className: "folder-sidebar-name" }, "New folder"),
   );
-  newFolder.addEventListener("click", () => {
-    const choice = state.addFolder();
+  const startNew = (choice) => {
     view.renaming = { choice, node: renameField(choice) };
     ctx.show(choice);
     selectName();
-  });
+  };
+  newFolder.addEventListener("click", () => startNew(state.addFolder()));
 
   const forgetFolder = (gone, next) => {
     if (view.renaming?.choice === gone) view.renaming = null;
     if (view.current === gone) ctx.show(next);
     else ctx.redraw.pane();
   };
-  const merge = (from, into) => {
-    state.merge(from, into);
-    forgetFolder(from, into);
+  /** An Existing Folder stays listed as itself, so it is shown rather than what holds its arrivals. */
+  const merge = (sources, into) => {
+    const target = state.merge(sources, into);
+    if (view.renaming && !state.choices.includes(view.renaming.choice)) view.renaming = null;
+    ctx.show(into.kind === "existing" ? into : target);
   };
-  /** As in Finder: the whole selection when `choice` is in it, else `choice` alone. */
-  const actedOn = (choice) => (view.picked.has(choice) ? state.choices.filter((other) => view.picked.has(other)) : [choice]);
+  const mergeIntoNew = (sources) => {
+    const choice = state.addFolder();
+    state.merge(sources, choice);
+    startNew(choice);
+  };
+  /** A sheet, as with many folders a menu runs off the screen. The selected ones are listed first. */
+  const mergeSheet = (sources) => {
+    const others = listed().filter((folder) => !sources.includes(folder));
+    folderPicker({
+      title: sources.length > 1 ? `Merge ${plural(sources.length, "folder")} into…` : `Merge “${displayName(sources[0])}” into…`,
+      folders: sources.length > 1 ? [...sources, ...others] : others,
+      label: displayName,
+      pick: (into) => merge(sources, into),
+      extra: [{ label: "New folder", action: () => mergeIntoNew(sources) }],
+    });
+  };
+  /** As in Finder: the whole selection when `folder` is in it, else `folder` alone. */
+  const actedOn = (folder) => (view.picked.has(folder) ? listed().filter((other) => view.picked.has(other)) : [folder]);
   const pick = (choice, { toggle, range }) => {
-    const picked = clickSelection(view.picked, inSidebarOrder(state.choices), view.pickAnchor, choice, { toggle, range });
+    const picked = clickSelection(view.picked, listed(), view.pickAnchor, choice, { toggle, range });
     if (picked.size === 0) return;
     if (!range) view.pickAnchor = choice;
     const [only] = picked;
@@ -71,13 +92,66 @@ export function sidebar(ctx) {
             ...(state.more ? [sidebarItem("folders", { reading: "Reading…", stopped: "Reading stopped" }[state.more] ?? "Reading failed", null)] : []),
             newFolder,
             sidebarItem("left", UNSORTED, state.left.size - state.left.trashed.size, "", "files"),
-            ...(state.emptied.length > 0 ? [sidebarItem("emptied", "Emptied Folders", state.emptied.length)] : []),
+            ...(state.emptyFolders().length > 0 ? [sidebarItem("emptied", "Empty Folders", state.emptyFolders().filter((folder) => state.emptiedTicked.has(folder)).length)] : []),
           ]
         : [foldersItem()]),
+      ...existingSection(),
     );
     view.redrawing = false;
     node.children[focused]?.focus();
     if (typing) view.renaming.node.querySelector("input").focus();
+  }
+
+  /** Not while reading, as a folder the reading then adds files to would vanish with its marks. */
+  function existingSection() {
+    const folders = state.phase === "ready" ? state.existingFolders() : [];
+    if (folders.length === 0) return [];
+    return [el("h2", { className: "folder-sidebar-section" }, "Existing Folders"), ...folders.map(existingItem)];
+  }
+
+  function existingItem(folder) {
+    const files = state.existingFiles(folder);
+    const kept = files.filter((path) => !state.existingMarked(path)).length;
+    return sidebarItem(folder, folder.name, kept, files.length > 0 && kept === 0 ? "trashed" : "");
+  }
+
+  const filesOf = (folder) => (folder.kind === "existing" ? state.existingFiles(folder) : [...folder.files.keys()]);
+  const allMarked = (folder) => (folder.kind === "existing" ? filesOf(folder).every((path) => state.existingMarked(path)) : folderTally(folder).trashed);
+
+  /** On several folders, Keep All only once every one of them is all marked. */
+  function markItem(folders) {
+    const marked = folders.every((folder) => filesOf(folder).length > 0 && allMarked(folder));
+    return {
+      label: marked ? "Keep All" : "Mark All as Trash",
+      enabled: folders.some((folder) => filesOf(folder).length > 0) && !view.running,
+      action: () => {
+        state.markFolders(folders, !marked);
+        ctx.redraw.pane();
+      },
+    };
+  }
+
+  const mergeItem = (folders) => ({
+    label: folders.length > 1 ? `Merge ${plural(folders.length, "Folder")}…` : "Merge into…",
+    enabled: listed().length > 1 && !view.running,
+    action: () => mergeSheet(folders),
+  });
+
+  function existingMenuItems(folder) {
+    return [mergeItem([folder]), markItem([folder])];
+  }
+
+  function pickedPanel() {
+    const folders = listed().filter((folder) => view.picked.has(folder));
+    const button = ({ label, enabled, action }) => {
+      const node = el("button", { type: "button", className: "small", disabled: !enabled }, label);
+      node.addEventListener("click", action);
+      return node;
+    };
+    return [
+      el("div", { className: "review-toolbar", role: "toolbar", ariaLabel: "Selected folders" }, button(mergeItem(folders)), button(markItem(folders))),
+      el("p", { className: "note" }, `${plural(folders.length, "folder")} selected`),
+    ];
   }
 
   function foldersItem() {
@@ -113,7 +187,7 @@ export function sidebar(ctx) {
     );
     if (state.choices.includes(section)) item.dataset.section = String(state.choices.indexOf(section));
     item.addEventListener("click", (event) => {
-      if (state.choices.includes(section)) pick(section, { toggle: event.metaKey || event.ctrlKey, range: event.shiftKey });
+      if (isFolder(section)) pick(section, { toggle: event.metaKey || event.ctrlKey, range: event.shiftKey });
       // A redraw here would break a double-click.
       else if (section !== view.current) ctx.show(section);
     });
@@ -124,9 +198,9 @@ export function sidebar(ctx) {
         event.preventDefault();
         rename(section, item);
       });
-      item.addEventListener("contextmenu", (event) => folderMenu(section, item, event));
     }
-    if (state.choices.includes(section) || section === "left") dropTarget(item, section);
+    if (isFolder(section)) item.addEventListener("contextmenu", (event) => folderMenu(section, event));
+    if (isFolder(section) || section === "left") dropTarget(item, section);
     return item;
   }
 
@@ -148,23 +222,29 @@ export function sidebar(ctx) {
     });
   }
 
-  const mergeTargets = (choice) =>
-    state.choices.filter((other) => other !== choice).map((into) => ({ label: displayName(into), action: () => merge(choice, into) }));
+  /** For the menu bar, which lists them. Several selected can merge into one of themselves. */
+  const mergeTargets = (sources) =>
+    listed()
+      .filter((other) => sources.length > 1 || !sources.includes(other))
+      .map((into) => ({ label: displayName(into), action: () => merge(sources, into) }));
 
   /** "Don't make this folder" is the pane's toolbar button, so the ⋯ menu leaves it out. */
   function folderMenuItems(choice) {
-    const others = mergeTargets(choice);
-    return [
-      { label: "Rename", shortcut: "rename", action: () => renameListed(choice) },
-      { label: "Merge into…", enabled: others.length > 0, submenu: others },
-    ];
+    return [{ label: "Rename", shortcut: "rename", action: () => renameListed(choice) }, mergeItem([choice]), markItem([choice])];
   }
 
-  function folderMenu(choice, item, event) {
+  /** "Don't make" only when every one is a Suggested Folder: an Existing Folder is there already. */
+  function folderMenu(folder, event) {
     event.preventDefault();
-    const chosen = actedOn(choice);
-    if (chosen.length === 1) return showMenu([...folderMenuItems(choice), { separator: true }, { label: DONT_MAKE, action: () => leaveUnsorted([choice]) }]);
-    showMenu([{ label: `Don't make ${plural(chosen.length, "folder")}`, action: () => leaveUnsorted(chosen) }]);
+    const chosen = actedOn(folder);
+    if (chosen.length === 1 && folder.kind === "existing") return showMenu(existingMenuItems(folder));
+    if (chosen.length === 1) return showMenu([...folderMenuItems(folder), { separator: true }, { label: DONT_MAKE, action: () => leaveUnsorted([folder]) }]);
+    const suggested = chosen.every((other) => other.kind !== "existing");
+    showMenu([
+      mergeItem(chosen),
+      markItem(chosen),
+      ...(suggested ? [{ separator: true }, { label: `Don't make ${plural(chosen.length, "folder")}`, action: () => leaveUnsorted(chosen) }] : []),
+    ]);
   }
 
   function renameListed(choice) {
@@ -178,11 +258,14 @@ export function sidebar(ctx) {
    * else.
    */
   function menuItems() {
-    const choice = state.choices.includes(view.current) && !view.renaming ? view.current : null;
+    if (view.renaming) return {};
+    if (view.current === "picked") return { mergeInto: mergeTargets(listed().filter((folder) => view.picked.has(folder))) };
+    if (view.current?.kind === "existing") return { mergeInto: mergeTargets([view.current]) };
+    const choice = state.choices.includes(view.current) ? view.current : null;
     if (!choice) return {};
     const focused = document.activeElement;
     const onItem = focused === document.body || focused?.dataset?.section === String(state.choices.indexOf(choice));
-    return { rename: onItem ? () => renameListed(choice) : null, mergeInto: mergeTargets(choice) };
+    return { rename: onItem ? () => renameListed(choice) : null, mergeInto: mergeTargets([choice]) };
   }
 
   function rename(choice, item) {
@@ -239,5 +322,5 @@ export function sidebar(ctx) {
     return field;
   }
 
-  return { node, draw, showProgress, menuItems, folderMenuItems, leaveUnsorted };
+  return { node, draw, showProgress, menuItems, folderMenuItems, existingMenuItems, pickedPanel, leaveUnsorted };
 }

@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io;
@@ -8,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::config::Config;
-use crate::protection::{canonical, is_hidden, is_package, Protection};
+use crate::protection::{canonical, is_hidden, is_os_metadata_file, is_package, Protection};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -31,6 +32,10 @@ pub struct ScanEntry {
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
     pub entries: Vec<ScanEntry>,
+    /// Directly in the Scan Root, empty ones included; never a Package.
+    pub folders: Vec<PathBuf>,
+    /// The topmost Empty Folders, at any depth.
+    pub empty_folders: Vec<PathBuf>,
     pub root: PathBuf,
     /// Protected Paths met and left alone.
     pub skipped: usize,
@@ -95,6 +100,8 @@ pub fn scan_with_progress(
     let protection = Protection::new(config);
     let mut result = ScanResult {
         entries: Vec::new(),
+        folders: Vec::new(),
+        empty_folders: Vec::new(),
         skipped: 0,
         no_extension: 0,
         unreadable: Vec::new(),
@@ -111,6 +118,17 @@ pub fn scan_with_progress(
         })
     };
     let mut folders = vec![root.clone()];
+    let mut walked = Vec::new();
+    // Anything the scan passes over, hidden or protected, may matter, so it
+    // keeps its folder.
+    let mut holding: HashSet<PathBuf> = HashSet::from([root.clone()]);
+    let mut holds = |folder: &Path| {
+        for above in folder.ancestors() {
+            if !holding.insert(above.to_path_buf()) || above == root {
+                break;
+            }
+        }
+    };
     while let Some(folder) = folders.pop() {
         // An unreadable Scan Root is an error; anything below it is only passed
         // over.
@@ -118,11 +136,13 @@ pub fn scan_with_progress(
             Ok(children) => children,
             Err(e) if folder == root => return Err(e.into()),
             Err(_) => {
+                holds(&folder);
                 result.unreadable.push(folder);
                 continue;
             }
         };
         folders_walked += 1;
+        walked.push(folder.clone());
         for child in children {
             if cancel.load(Ordering::Relaxed) {
                 return Err(ScanError::Cancelled);
@@ -131,27 +151,43 @@ pub fn scan_with_progress(
                 report(&result, folders_walked, &folder);
                 last_report = Instant::now();
             }
-            let Ok(child) = child else { continue };
+            let Ok(child) = child else {
+                holds(&folder);
+                continue;
+            };
             let path = child.path();
             // The link's own type, so symlinks are never followed.
             let Ok(kind) = child.file_type() else {
+                holds(&folder);
                 result.unreadable.push(path);
                 continue;
             };
+            let metadata_file =
+                kind.is_file() && is_os_metadata_file(&child.file_name().to_string_lossy());
+            if !metadata_file && !(kind.is_dir() && !is_package(&path)) {
+                holds(&folder);
+            }
             if kind.is_symlink() || !(kind.is_dir() || kind.is_file()) {
                 continue;
             }
             if protection.reason(&path, kind.is_dir()).is_some() {
+                if !metadata_file {
+                    holds(&folder);
+                }
                 result.skipped += 1;
                 continue;
             }
             if is_hidden(&child) {
+                holds(&folder);
                 continue;
             }
             if kind.is_file() && path.extension().is_none_or(|e| e.is_empty()) {
                 result.no_extension += 1;
             }
             if kind.is_dir() && !is_package(&path) {
+                if folder == root {
+                    result.folders.push(path.clone());
+                }
                 folders.push(path);
                 continue;
             }
@@ -166,6 +202,17 @@ pub fn scan_with_progress(
     }
     report(&result, folders_walked, &root);
     result.entries.sort_by(|a, b| a.path.cmp(&b.path));
+    result.folders.sort();
+    result.empty_folders = walked
+        .into_iter()
+        .filter(|folder| {
+            !holding.contains(folder)
+                && folder
+                    .parent()
+                    .is_some_and(|parent| holding.contains(parent))
+        })
+        .collect();
+    result.empty_folders.sort();
     Ok(result)
 }
 

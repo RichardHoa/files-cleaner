@@ -175,6 +175,40 @@ fn skips_hidden_files_and_folders() {
 }
 
 #[test]
+fn lists_the_folders_directly_in_the_scan_root_even_empty_ones() {
+    let dir = scan_root();
+    write(dir.path(), "Work/2023/report.pdf", "pdf");
+    fs::create_dir(dir.path().join("Empty")).unwrap();
+    write(dir.path(), "Tool.app/Contents/Info.plist", "plist");
+    write(dir.path(), ".cache/inside.txt", "c");
+    write(dir.path(), "node_modules/x/index.js", "js");
+
+    let result = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    let root = real_path(dir.path());
+    assert_eq!(result.folders, [root.join("Empty"), root.join("Work")]);
+}
+
+#[test]
+fn lists_the_topmost_empty_folders_and_never_one_holding_a_hidden_or_protected_item() {
+    let dir = scan_root();
+    write(dir.path(), "Empty/.DS_Store", "ds");
+    fs::create_dir_all(dir.path().join("Empty/inside/deeper")).unwrap();
+    write(dir.path(), "Work/report.pdf", "pdf");
+    fs::create_dir_all(dir.path().join("Work/blank")).unwrap();
+    write(dir.path(), "Secret/.env", "key");
+    fs::create_dir_all(dir.path().join("Code/node_modules")).unwrap();
+
+    let result = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    let root = real_path(dir.path());
+    assert_eq!(
+        result.empty_folders,
+        [root.join("Empty"), root.join("Work/blank")]
+    );
+}
+
+#[test]
 fn treats_packages_as_one_item_with_their_total_size() {
     let dir = scan_root();
     write(dir.path(), "Tool.app/Contents/MacOS/tool", "0123456789");

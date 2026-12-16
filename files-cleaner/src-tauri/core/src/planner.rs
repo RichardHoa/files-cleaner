@@ -9,7 +9,7 @@ use crate::config::Config;
 use crate::duplicates;
 use crate::duplicates::DuplicateProgress;
 use crate::os_trash::OsTrash;
-use crate::protection::is_os_metadata_file;
+use crate::protection::{is_hidden, is_os_metadata_file};
 use crate::scanner::{ScanEntry, ScanResult};
 use crate::volume::different_disks;
 
@@ -39,7 +39,6 @@ pub struct Operation {
     pub planned: SourceState,
     /// Why the Plan proposes it.
     pub reason: Reason,
-    /// Trashing an emptied folder starts unticked.
     pub ticked: bool,
     /// An Operation with one can't be ticked and never runs.
     pub error: Option<String>,
@@ -116,8 +115,7 @@ pub fn build_plan_with_progress(
     finish(root, os_trash, operations, Vec::new(), &[])
 }
 
-/// Folders an earlier Session emptied: they are offered only once that Move
-/// has run, so they are checked as they are now.
+/// Empty Folders the scan found, checked again as they are now.
 pub fn build_emptied_folders_plan(
     scan: &ScanResult,
     os_trash: &dyn OsTrash,
@@ -126,7 +124,7 @@ pub fn build_emptied_folders_plan(
     finish(&scan.root, os_trash, Vec::new(), Vec::new(), folders)
 }
 
-/// `emptied_before` are offered as Emptied Folders too if they are empty.
+/// `emptied_before` are trashed as Empty Folders too if they are still empty.
 pub(crate) fn finish(
     root: &Path,
     os_trash: &dyn OsTrash,
@@ -260,6 +258,8 @@ fn empties(
                     Ok(kind) if kind.is_file() => {
                         is_os_metadata_file(&child.file_name().to_string_lossy())
                     }
+                    // Never scanned, so the tool can't know it is safe to lose.
+                    Ok(_) if is_hidden(&child) => false,
                     Ok(kind) if kind.is_dir() => empties(&path, leaving, arriving, known),
                     _ => false,
                 }
@@ -300,7 +300,7 @@ fn trash_emptied_folder(root: &Path, folder: &Path) -> Operation {
             is_folder: true,
         },
         reason: Reason::EmptiedFolder,
-        ticked: false,
+        ticked: true,
         error: None,
     }
 }
