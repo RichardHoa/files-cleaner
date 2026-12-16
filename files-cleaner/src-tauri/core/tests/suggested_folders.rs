@@ -22,6 +22,7 @@ fn create_here_plans_the_folder_then_a_move_per_file() {
     let root = &scan.root;
 
     let folder = SuggestedFolderChoice {
+        under: Vec::new(),
         name: "CS101".to_string(),
         choice: FolderChoice::CreateHere,
         files: vec![
@@ -57,7 +58,7 @@ fn create_here_plans_the_folder_then_a_move_per_file() {
 }
 
 #[test]
-fn one_plan_trashes_copies_moves_folder_files_and_offers_the_folder_both_empty() {
+fn one_plan_trashes_copies_moves_folder_files_and_trashes_the_folder_both_empty() {
     let dir = scan_root();
     let root = dir.path();
     // Older and deeper than the Kept Copy, so it is the copy to trash.
@@ -86,6 +87,7 @@ fn one_plan_trashes_copies_moves_folder_files_and_offers_the_folder_both_empty()
         trash: vec![found[1].clone()],
     }];
     let folder = SuggestedFolderChoice {
+        under: Vec::new(),
         name: "Notes".to_string(),
         choice: FolderChoice::CreateHere,
         files: vec![(real_path(&notes), FileChoice::InFolder)],
@@ -129,7 +131,7 @@ fn one_plan_trashes_copies_moves_folder_files_and_offers_the_folder_both_empty()
                 OperationKind::Trash,
                 names(&["Old"]),
                 &Reason::EmptiedFolder,
-                false
+                true
             ),
         ]
     );
@@ -145,6 +147,7 @@ fn add_to_moves_a_file_into_the_folder_and_leaves_one_already_in_it() {
     let scan = scan(root, &config).unwrap();
 
     let folder = SuggestedFolderChoice {
+        under: Vec::new(),
         name: "Old".to_string(),
         choice: FolderChoice::AddTo {
             folder: scan.root.join("Old"),
@@ -194,5 +197,44 @@ fn a_group_with_no_kept_copy_trashes_every_copy_and_its_reason_names_none() {
     assert_eq!(
         trashed,
         [(OperationKind::Trash, true), (OperationKind::Trash, true)]
+    );
+}
+
+#[test]
+fn a_file_keeps_the_subfolders_it_was_merged_with_and_the_rest_land_directly_in_the_folder() {
+    let dir = scan_root();
+    let root = dir.path();
+    let nested = write(root, "Old/2023/scan.pdf", "scan");
+    let loose = write(root, "Old/notes.txt", "notes");
+    write(root, "Work/2023/other.pdf", "other");
+    let config = empty_config(root);
+    let scan = scan(root, &config).unwrap();
+    let work = scan.root.join("Work");
+
+    let folder = SuggestedFolderChoice {
+        name: "Work".to_string(),
+        choice: FolderChoice::AddTo {
+            folder: work.clone(),
+        },
+        files: vec![
+            (real_path(&nested), FileChoice::InFolder),
+            (real_path(&loose), FileChoice::InFolder),
+        ],
+        under: vec![(real_path(&nested), vec!["2023".to_string()])],
+    };
+    let plan = build_suggested_folders_plan(&scan, &[folder]).unwrap();
+
+    let moves: Vec<_> = plan
+        .operations
+        .iter()
+        .map(|op| (op.kind, op.destination.join("/")))
+        .collect();
+    assert_eq!(
+        moves,
+        [
+            (OperationKind::Move, "Work/2023/scan.pdf".to_string()),
+            (OperationKind::Move, "Work/notes.txt".to_string()),
+            (OperationKind::Trash, "".to_string()),
+        ]
     );
 }

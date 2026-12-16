@@ -427,8 +427,7 @@ fn undo_locked(
     on_progress: impl FnMut(RunProgress),
 ) -> Result<(Summary, Journal), SessionError> {
     let (session, mut journal) = reopen(journal_dir, session_id, trash)?;
-    let only: Option<HashSet<&str>> =
-        operation_ids.map(|ids| ids.iter().map(String::as_str).collect());
+    let only = operation_ids.map(|ids| with_their_folders(&session, ids));
 
     let newer = NewerSessions::read(journal.journals(), &session.header.id)?;
     let operations: Vec<&JournaledOperation> = session
@@ -458,6 +457,25 @@ fn undo_locked(
     )?;
     progress.finish(&session.header.scan_root);
     Ok((summary, journal))
+}
+
+/// A folder the Session trashed as empty comes back with any item that was in
+/// it, so the item goes back into that folder and not into a new one.
+fn with_their_folders<'a>(session: &'a SessionJournal, ids: &'a [String]) -> HashSet<&'a str> {
+    let mut only: HashSet<&str> = ids.iter().map(String::as_str).collect();
+    let sources: Vec<&Path> = session
+        .operations
+        .iter()
+        .filter(|op| only.contains(op.id.as_str()))
+        .map(|op| op.source.as_path())
+        .collect();
+    for op in &session.operations {
+        let holds_one = || sources.iter().any(|source| source.starts_with(&op.source));
+        if op.kind == OperationKind::Trash && op.planned.is_folder && holds_one() {
+            only.insert(op.id.as_str());
+        }
+    }
+    only
 }
 
 fn undo_one(

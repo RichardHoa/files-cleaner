@@ -223,6 +223,7 @@ pub fn build_plan_with_progress(
 pub fn folder_plan(root: &Path, name: &str, choice: FolderChoice, files: &[&str]) -> Plan {
     let scanned = scan(root, &empty_config(root)).unwrap();
     let folder = SuggestedFolderChoice {
+        under: Vec::new(),
         name: name.to_string(),
         choice,
         files: files

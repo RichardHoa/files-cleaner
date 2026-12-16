@@ -520,7 +520,7 @@ function movedSentence(op, scanRoot, separator) {
       if (!reason.kept) return [lead, `. All copies of this file were sent to the ${trashPlace(separator)}; none were kept`];
       return [lead, ` because it's an exact copy of ${keptCopyPhrase(reason.kept, op.keptCopy, scanRoot, separator)}`];
     case "emptiedFolder":
-      return [lead, " because everything inside it was moved out"];
+      return [lead, " because nothing was left in it"];
     default:
       return [lead, ""];
   }
@@ -543,7 +543,7 @@ function hadBeen(reason) {
     case "suggestedFolder":
       return `It had been moved into ${reason.folder}`;
     case "emptiedFolder":
-      return "It had been trashed once everything inside it was moved out";
+      return "It had been trashed as an empty folder";
     default:
       return null;
   }

@@ -130,7 +130,7 @@ test("copies trashed on their own leave the Plan, and a group left with one copy
 test("each pane's approval holds exactly its own Operations, with the button's label", () => {
   const paths = ["/d/a.pdf", "/d/b.pdf", "/d/c.pdf", "/d/d.pdf", "/d/e.pdf", "/d/x/z.pdf", "/d/y/z.pdf"];
   const group = { size: 2048, copies: ["/d/x/z.pdf", "/d/y/z.pdf"].map((path) => ({ path, modified: 0 })) };
-  const state = new ReviewState({ root: "/d", entries: paths.map((path) => ({ path, size: 1, modified: 0 })) }, [group]);
+  const state = new ReviewState({ root: "/d", entries: paths.map((path) => ({ path, size: 1, modified: 0 })), emptyFolders: ["/d/Old"] }, [group]);
   state.ready({
     folders: [
       { name: "IELTS", files: ["/d/a.pdf", "/d/b.pdf"], existing: null, basis: "topic" },
@@ -142,8 +142,6 @@ test("each pane's approval holds exactly its own Operations, with the button's l
   });
   state.setFile(state.choices[0], "/d/b.pdf", "trash");
   state.trashLeft("/d/d.pdf", true);
-  state.setEmptied([{ id: "trashFolder:Old", source: "/d/Old", ticked: false, error: null }]);
-  state.tickEmptied("trashFolder:Old", true);
 
   assert.deepEqual(state.approval("duplicates"), {
     duplicates: [{ kept: "/d/x/z.pdf", trash: ["/d/y/z.pdf"] }],
@@ -200,4 +198,79 @@ test("files a cancelled Plan couldn't put back leave the Plan, so a later Run do
   state.gone(["/d/a.pdf", "/d/c.pdf"]);
 
   assert.deepEqual(planChoices(state.choices, state.left), [{ name: "IELTS", choice: { type: "createHere" }, files: [["/d/b.pdf", "inFolder"]] }]);
+});
+
+function withExistingFolders() {
+  const paths = ["/d/a.pdf", "/d/Work/2023/scan.pdf", "/d/Work/notes.txt", "/d/Old/x.pdf"];
+  const state = new ReviewState({ root: "/d", entries: paths.map((path) => ({ path, size: 1, modified: 0 })), folders: ["/d/Work", "/d/Old", "/d/Empty"] }, []);
+  state.ready({
+    folders: [{ name: "Old", files: ["/d/a.pdf"], existing: "/d/Old", basis: "existing" }],
+    ungrouped: [],
+    summaries: {},
+    kinds: {},
+  });
+  return state;
+}
+
+test("Existing Folders leave out those a Suggested Folder adds to, and their marked files join Unsorted's part", () => {
+  const state = withExistingFolders();
+
+  const [empty, work] = state.existingFolders();
+  assert.deepEqual([empty.name, work.name], ["Empty", "Work"]);
+  state.markExisting(state.existingFiles(work), true);
+
+  const approval = state.approval("left");
+  assert.equal(approval.count, 2);
+  assert.deepEqual(approval.folders[0].files, [
+    ["/d/Work/2023/scan.pdf", "inFolder"],
+    ["/d/Work/notes.txt", "inFolder"],
+  ]);
+});
+
+test("an Existing Folder whose files a Session trashed drops out; one that never had files stays", () => {
+  const state = withExistingFolders();
+  const work = state.existingFolders()[1];
+
+  state.gone(state.existingFiles(work));
+
+  assert.deepEqual(
+    state.existingFolders().map((folder) => folder.name),
+    ["Empty"],
+  );
+});
+
+test("merging an Existing Folder and a Suggested Folder into another Existing Folder keeps the merged folder's subfolders", () => {
+  const state = withExistingFolders();
+  const [empty, work] = state.existingFolders();
+
+  state.merge([work, state.choices[0]], empty);
+
+  assert.deepEqual(
+    state.existingFolders().map((folder) => folder.name),
+    ["Empty", "Old"],
+  );
+  assert.deepEqual(state.approval("folders").folders, [
+    {
+      name: "Empty",
+      choice: { type: "addTo", folder: "/d/Empty" },
+      files: [
+        ["/d/Work/2023/scan.pdf", "inFolder"],
+        ["/d/Work/notes.txt", "inFolder"],
+        ["/d/a.pdf", "inFolder"],
+      ],
+      under: [["/d/Work/2023/scan.pdf", ["2023"]]],
+    },
+  ]);
+});
+
+test("an Existing Folder's file moved out goes back into it when left unsorted", () => {
+  const state = withExistingFolders();
+  const work = state.existingFolders()[1];
+
+  state.move(["/d/Work/notes.txt"], state.choices[0]);
+  assert.deepEqual(state.existingFiles(work), ["/d/Work/2023/scan.pdf"]);
+  state.move(["/d/Work/notes.txt"], null);
+
+  assert.deepEqual(state.existingFiles(work).sort(), ["/d/Work/2023/scan.pdf", "/d/Work/notes.txt"]);
+  assert.equal(state.left.size, 0);
 });

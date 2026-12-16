@@ -1,8 +1,7 @@
 // The copies marked Trash are trashed by the header's button, as a Session of their own, so the
 // user can free space without waiting for the Suggested Folders.
-import { pathSeparator } from "../../shared/api.js";
 import { drawMore, el, icon } from "../../shared/dom.js";
-import { formatDate, formatSize, trashPlace } from "../../shared/format.js";
+import { formatDate, formatSize } from "../../shared/format.js";
 import { copiesText, copyFolder, filedCopy } from "./review-choices.js";
 import { displayName, fileName } from "./selection.js";
 
@@ -19,7 +18,7 @@ export function duplicatesPane(ctx) {
     });
     return [
       el("h2", {}, "Duplicates"),
-      el("p", { className: "pane-note duplicates-note" }, `Same file in several places. Untick a copy to send it to the ${trashPlace(pathSeparator)}.`),
+      el("p", { className: "pane-note duplicates-note" }, "Same file in several places."),
       el("ul", { className: "duplicate-groups", ariaLabel: "Duplicate Groups" }, ...state.duplicates.slice(0, shown).map(duplicateGroup)),
       more,
     ];

@@ -18,6 +18,10 @@ pub struct SuggestedFolderChoice {
     pub name: String,
     pub choice: FolderChoice,
     pub files: Vec<(PathBuf, FileChoice)>,
+    /// The subfolders a file keeps inside the folder, as when a whole folder is
+    /// merged into it; any other file lands directly in it.
+    #[serde(default)]
+    pub under: Vec<(PathBuf, Vec<String>)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,32 +136,21 @@ pub fn build_review_plan(
             FolderChoice::TrashAll => None,
             FolderChoice::AddTo { folder } => Some(folder.clone()),
             FolderChoice::CreateHere | FolderChoice::CreateIn { .. } => {
-                let mut parent = match &folder.choice {
+                let parent = match &folder.choice {
                     FolderChoice::CreateIn { folder } => folder.clone(),
                     _ => root.clone(),
                 };
-                for part in &parts {
-                    let key = (parent.clone(), part.to_lowercase());
-                    parent = match outer.get(&key) {
-                        Some(found) => found.clone(),
-                        None => {
-                            let found = existing_folder(&parent, part).unwrap_or_else(|| {
-                                let new =
-                                    parent.join(claim(&parent, part, clash::free_folder_name));
-                                created.push((new.clone(), suggested(&new, part)));
-                                new
-                            });
-                            outer.insert(key, found.clone());
-                            found
-                        }
-                    };
-                }
-                let parent = parent.as_path();
-                let new = parent.join(claim(parent, &name, clash::free_folder_name));
+                let parent = inside(parent, &parts, &mut outer, &mut created, &mut claim);
+                let new = parent.join(claim(&parent, &name, clash::free_folder_name));
                 created.push((new.clone(), suggested(&new, &name)));
                 Some(new)
             }
         };
+        let under: HashMap<&Path, &[String]> = folder
+            .under
+            .iter()
+            .map(|(path, parts)| (path.as_path(), parts.as_slice()))
+            .collect();
         let reason = destination.as_deref().map_or_else(
             || Reason::SuggestedFolder {
                 folder: name.clone(),
@@ -176,9 +169,20 @@ pub fn build_review_plan(
                 (FileChoice::Trash, _) | (FileChoice::InFolder, None) => {
                     operations.push(trash(entry, reason.clone()))
                 }
-                (FileChoice::InFolder, Some(destination))
-                    if entry.path.parent() == Some(destination.as_path()) => {}
                 (FileChoice::InFolder, Some(destination)) => {
+                    let destination = match under.get(path.as_path()) {
+                        Some(parts) => &inside(
+                            destination.clone(),
+                            parts,
+                            &mut outer,
+                            &mut created,
+                            &mut claim,
+                        ),
+                        None => destination,
+                    };
+                    if entry.path.parent() == Some(destination.as_path()) {
+                        continue;
+                    }
                     let file_name = claim(destination, &entry.name, clash::free_name);
                     operations.push(move_to(
                         root,
@@ -191,6 +195,35 @@ pub fn build_review_plan(
         }
     }
     Ok(finish(root, os_trash, operations, created, &[]))
+}
+
+type Claim<'a> = dyn FnMut(&Path, &str, fn(&str, &HashSet<String>) -> String) -> String + 'a;
+
+/// Each folder on the way is the one already there, or made once for every
+/// file inside it.
+fn inside(
+    mut parent: PathBuf,
+    parts: &[String],
+    outer: &mut HashMap<(PathBuf, String), PathBuf>,
+    created: &mut Vec<(PathBuf, Reason)>,
+    claim: &mut Claim,
+) -> PathBuf {
+    for part in parts {
+        let key = (parent.clone(), part.to_lowercase());
+        parent = match outer.get(&key) {
+            Some(found) => found.clone(),
+            None => {
+                let found = existing_folder(&parent, part).unwrap_or_else(|| {
+                    let new = parent.join(claim(&parent, part, clash::free_folder_name));
+                    created.push((new.clone(), suggested(&new, part)));
+                    new
+                });
+                outer.insert(key, found.clone());
+                found
+            }
+        };
+    }
+    parent
 }
 
 fn existing_folder(parent: &Path, name: &str) -> Option<PathBuf> {

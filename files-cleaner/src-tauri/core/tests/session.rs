@@ -96,10 +96,11 @@ fn all_sessions(journal: &Path) -> Vec<SessionInfo> {
     list_sessions(journal, 0, usize::MAX).unwrap().sessions
 }
 
+/// Trashing the folders these empty is covered in `safety.rs`.
 fn all_ids(plan: &Plan) -> Vec<String> {
     plan.operations
         .iter()
-        .filter(|op| op.ticked)
+        .filter(|op| op.ticked && op.reason != Reason::EmptiedFolder)
         .map(|op| op.id.clone())
         .collect()
 }
@@ -280,6 +281,7 @@ fn a_cancelled_plan_moves_files_back_and_removes_the_folder_it_made() {
     let before = snapshot(dir.path());
     let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
     let folder = |name: &str, choice, files: [&str; 2]| SuggestedFolderChoice {
+        under: Vec::new(),
         name: name.to_string(),
         choice,
         files: files
@@ -336,6 +338,7 @@ fn a_cancelled_folder_trash_now_puts_back_every_file_already_trashed() {
     let before = snapshot(dir.path());
     let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
     let folder = SuggestedFolderChoice {
+        under: Vec::new(),
         name: "Old".to_string(),
         choice: FolderChoice::TrashAll,
         files: ["a.txt", "b.txt", "c.txt"]
@@ -1281,6 +1284,7 @@ fn folder_plan_with_a_blocked_move(root: &Path) -> Plan {
     let config = empty_config(root);
     let scan = scan(root, &config).unwrap();
     let folder = SuggestedFolderChoice {
+        under: Vec::new(),
         name: "CS101".to_string(),
         choice: FolderChoice::CreateHere,
         files: ["lecture.pdf", "slides.pptx"]
@@ -1349,6 +1353,7 @@ fn retrying_a_move_skipped_for_its_missing_folder_does_it_in_the_same_session() 
     let config = empty_config(dir.path());
     let scan = scan(dir.path(), &config).unwrap();
     let folder = |name: &str, file: &str| SuggestedFolderChoice {
+        under: Vec::new(),
         name: name.to_string(),
         choice: FolderChoice::CreateHere,
         files: vec![(scan.root.join(file), FileChoice::InFolder)],

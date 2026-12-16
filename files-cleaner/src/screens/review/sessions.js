@@ -5,7 +5,7 @@ import { busy, el, showStatus, showWarning } from "../../shared/dom.js";
 import { count, formatSize, plural } from "../../shared/format.js";
 import { refreshMenu } from "../../shared/menus.js";
 import { NOT_STARTED, describeNothingDone, describeWarning, notPutBack, runStop, showRunProgress, showStopped } from "../../shared/outcomes.js";
-import { copiesText } from "./review-choices.js";
+import { copiesText, inSidebarOrder } from "./review-choices.js";
 
 const files = (n) => plural(n, "file");
 
@@ -19,14 +19,15 @@ const WORDS = {
 /** Unsorted is what the reading leaves, so it waits on it too. */
 const READ_PANES = new Set(["folders", "left"]);
 
-/** A choice, or several picked, is part of the Suggested Folders. */
-export const paneOf = (current) => (current === "duplicates" || current === "left" || current === "emptied" ? current : "folders");
+/** A choice, or several picked, is part of the Suggested Folders; an Existing Folder, of Unsorted. */
+export const paneOf = (current) =>
+  current === "duplicates" || current === "left" || current === "emptied" ? current : current?.kind === "existing" ? "left" : "folders";
 
-/** Blocked Operations are passed too: the Run skips them and lists them under Needs attention. */
-const approvedIds = (plan, pane) =>
-  plan.operations
-    .filter((op) => (pane === "emptied" ? op.reason.type === "emptiedFolder" && !op.error : op.reason.type !== "emptiedFolder" && (op.ticked || Boolean(op.error))))
-    .map((op) => op.id);
+/**
+ * Blocked Operations are passed too: the Run skips them and lists them under Needs attention. The
+ * folders a Session empties are trashed in it, as the Plan has them ticked.
+ */
+const approvedIds = (plan) => plan.operations.filter((op) => op.ticked || Boolean(op.error)).map((op) => op.id);
 
 export function sessions(ctx, result) {
   const { nav, state, view } = ctx;
@@ -127,7 +128,7 @@ export function sessions(ctx, result) {
     const summary = await busy(status, [], "Planning…", async () => {
       plan = pane === "emptied" ? await buildEmptiedFoldersPlan(ctx.scanRoot, approval.emptied) : await buildReviewPlan(ctx.scanRoot, approval.duplicates, approval.folders);
       if (stop.asked) return NOT_STARTED;
-      return runPlan(ctx.scanRoot, approvedIds(plan, pane), stop.runId, showRunProgress(status, words));
+      return runPlan(ctx.scanRoot, approvedIds(plan), stop.runId, showRunProgress(status, words));
     });
     // When the Run's `Summary` isn't `cancelled`, the Stop came too late.
     const tooLate = stop.asked;
@@ -138,13 +139,14 @@ export function sessions(ctx, result) {
     } else if (summary) {
       state.settled(summary.done);
       const warning = describeWarning(summary, { action: "run", done: words.done, separator: pathSeparator });
-      const done = summary.done.filter((outcome) => outcome.kind !== "createFolder").length;
+      // The folders the files left are trashed along, but the line counts what the button said.
+      const folders = new Set(pane === "emptied" ? [] : plan.operations.filter((op) => op.reason.type === "emptiedFolder").map((op) => op.id));
+      const done = summary.done.filter((outcome) => outcome.kind !== "createFolder" && !folders.has(outcome.operationId)).length;
       // A Run that did nothing keeps no Session.
       if (!summary.sessionId) showWarning(status, describeNothingDone(summary, words.done, pathSeparator));
       else if (warning) showWarning(status, warning);
       else showStatus(status, `${tooLate ? "Too late to stop · " : ""}${words.of(done)} ${words.done} · undo from History`);
     }
-    if (summary && plan && (pane === "folders" || pane === "emptied")) await findEmptied(plan);
     stop.finish();
     view.running = false;
     runningPane = null;
@@ -158,34 +160,20 @@ export function sessions(ctx, result) {
     showStillListed();
   }
 
-  /**
-   * Only a Move can leave a folder empty, and only once it has run is the folder really empty, so
-   * the folders it would empty are checked again now.
-   */
-  async function findEmptied(plan) {
-    const emptiedByMove = plan.operations.filter((op) => op.reason.type === "emptiedFolder" && !op.error).map((op) => op.source);
-    const folders = [...new Set([...state.emptied.map((op) => op.source), ...emptiedByMove])];
-    if (folders.length === 0) return;
-    try {
-      const emptied = await buildEmptiedFoldersPlan(ctx.scanRoot, folders);
-      state.setEmptied(emptied.operations.filter((op) => op.reason.type === "emptiedFolder"));
-    } catch {
-      // The Emptied Folders stay as they were; the folders can still be trashed from Finder.
-    }
-  }
-
   /** The pane shown may have been run empty, so something else is shown. */
   function showStillListed() {
     if (view.renaming && !state.choices.includes(view.renaming.choice)) view.renaming = null;
-    const picked = new Set([...view.picked].filter((choice) => state.choices.includes(choice)));
+    const listed = [...state.choices, ...state.existingFolders()];
+    const picked = new Set([...view.picked].filter((folder) => listed.includes(folder)));
     view.picked = picked;
     const gone =
-      (view.current === "emptied" && state.emptied.length === 0) ||
+      (view.current === "emptied" && state.emptyFolders().length === 0) ||
       (view.current === "picked" && picked.size < 2) ||
-      (typeof view.current === "object" && !state.choices.includes(view.current));
+      (view.current?.kind === "existing" && !state.existingFolders().includes(view.current)) ||
+      (typeof view.current === "object" && view.current?.kind !== "existing" && !state.choices.includes(view.current));
     if (!gone) return ctx.redraw.pane();
     if (view.current === "emptied") return ctx.show("left");
-    ctx.show(state.emptied.length > 0 ? "emptied" : (state.choices[0] ?? "left"));
+    ctx.show(inSidebarOrder(state.choices)[0] ?? "left");
   }
 
   /** For the Scan's stage, as "Moving files…". */
