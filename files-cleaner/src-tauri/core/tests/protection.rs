@@ -394,6 +394,21 @@ fn a_folder_on_a_disk_under_volumes_can_be_scanned() {
     assert_eq!(names(&result), ["a.txt"]);
 }
 
+/// A disk mounted under a Never-Touch Path isn't inside it.
+#[test]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn a_folder_on_a_disk_is_not_judged_by_a_protected_path_above_the_disk_root() {
+    #[cfg(target_os = "macos")]
+    let (above, folder) = ("/Volumes", "/Volumes/USB STICK/Photos");
+    #[cfg(target_os = "linux")]
+    let (above, folder) = ("/media", "/media/me/USB STICK/Photos");
+    let home = scan_root();
+    let config = config(&format!(r#"{{ "neverTouch": ["{above}"] }}"#), home.path());
+    assert!(scan_root_warning(Path::new(above), &config).is_some());
+
+    assert_eq!(scan_root_warning(Path::new(folder), &config), None);
+}
+
 #[test]
 fn reasons_use_the_os_neutral_words() {
     let home = scan_root();

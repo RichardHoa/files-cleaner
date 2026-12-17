@@ -1,0 +1,227 @@
+# Rust test coverage plan
+
+The JS tests are frozen: no new UI tests. This plan covers the Rust engine only
+(`src-tauri/core` and `src-tauri/grouping`).
+
+The goal is not a percentage. A test belongs here when a bug in the code it
+covers could lose, damage or misplace a user's file, or hand the user a wrong
+plan. Percentages are only used to check whether we got there.
+
+## How to measure
+
+From `files-cleaner/src-tauri`:
+
+```sh
+# Stale build data leaves phantom red lines past the end of a file
+cargo llvm-cov clean --workspace
+
+# Summary for each file
+cargo llvm-cov -p files-cleaner-core -p files-cleaner-grouping --summary-only \
+  --ignore-filename-regex '(bin/bench-scan|grouping/src/(llama|ocr|trace)\.rs)'
+
+# HTML report: open target/llvm-cov/html/index.html and look for red lines
+cargo llvm-cov -p files-cleaner-core -p files-cleaner-grouping --html \
+  --ignore-filename-regex '(bin/bench-scan|grouping/src/(llama|ocr|trace)\.rs)'
+```
+
+Three things to know:
+
+- **The System Trash tests are `#[ignore]`d** so a local run never fills your Trash. Because of that, `os_trash/` shows 0% locally. CI runs them with `cargo test -p files-cleaner-core --test system_trash -- --ignored`. That run is the one to trust for the trash code, but CI doesn't measure coverage, so the results below count those lines as covered only when that step passed.
+- **The summary table counts each copy of a generic function apart.** A line one closure's copy runs and another's doesn't is "missed" in the table, though it isn't red in the HTML report. For example, `executor.rs` shows 24 missed lines in the table and 10 red lines. Read the red lines from the HTML report or the `DA:` lines of `--lcov` output. The results give both numbers.
+- **Stable Rust reports lines and regions, not branches.** For branch coverage, install nightly once and run `cargo +nightly llvm-cov --branch …`. That's optional. Lines plus regions are enough for this plan.
+
+## Baseline (16 Dec 2026)
+
+| Tier | Files | Lines | Covered |
+|---|---|---|---|
+| 1. File operations | executor, journal, session_journal, sessions, os_trash, protection, clash, atomic_file, database, session_id, volume, forget | 1,879 | **86.9%** |
+| 2. Planning and grouping | planner, scanner, rules, config, settings, duplicates, suggested_folders, recent, download_hosts, model_link, folder_name, all of grouping except tier 3 | 3,899 | **76.2%** |
+| 3. Out of scope | llama.rs, ocr.rs, trace.rs, bin/bench-scan | 355 | 3.7% |
+| All | | 6,133 | 75.3% |
+
+## Results (17 Dec 2026)
+
+Measured after tickets #47–#51, with the gaps closed in #52. "Red lines" counts every copy of a generic function together, as the HTML report does. The System Trash code counts as covered when CI's `system_trash` step passes. It passed on the last CI run, at `fcc7421`.
+
+The two measures count lines differently, so each has its own line count.
+
+| Tier | Table lines | Table | Red-line lines | Red lines |
+|---|---|---|---|---|
+| 1. File operations, measured locally | 1,956 | 94.1% | 1,840 | 95.1% |
+| 1. File operations, System Trash run on CI | 1,956 | 96.4% | 1,840 | **97.1%** |
+| 2. Planning and grouping | 4,123 | 90.9% | 3,751 | **91.3%** |
+| 3. Out of scope | excluded | | | |
+| Tiers 1 and 2, measured locally | 6,079 | 92.0% | 5,591 | 92.6% |
+
+Every red tier-1 line left is on the accepted-misses list: `Display` text (`journal.rs` 108–119), Windows-only paths (`protection/mod.rs` 79–89 and 196–200, `atomic_file.rs` 66), cross-disk moves (`executor.rs` 1003–1006), `unreachable!` (`journal.rs` 271), OS errors (`executor.rs` 238, 277, 457, 580, 675 and 728; `journal.rs` 148, 160, 172, 197, 202, 238, 262, 402, 441 and 504; `sessions.rs` 161 and 230; `database.rs` 83; `atomic_file.rs` 42), paths with no folder or name (`executor.rs` 950, `journal.rs` 211, `atomic_file.rs` 34), races (`journal.rs` 315–318 and 503), SQLite's busy retry (`database.rs` 34–39, red on most runs), and tool artifacts (`database.rs` 69).
+
+The table shows tier 1 below 97% (96.4%), and that gap is entirely generic copies. To raise the table number, one test would have to run every path through a single closure type. That checks no extra behavior, so it wasn't done.
+
+## Targets
+
+| Tier | Target | Why |
+|---|---|---|
+| 1. File operations | **≥ 97% lines.** Every Run, Undo, Redo, Retry and Cancel path has a test. | A bug here loses or damages user files. |
+| 2. Planning and grouping | **≥ 85% lines** | A bug gives a wrong plan, but the user reviews it before anything moves. |
+| 3. Model, OCR, tracing, bench | **None.** Excluded from the report. | They need real model files, pdfium or tesseract. A test would only check our mock. |
+| App crate (`src-tauri/src`) | **None** | Tauri glue. Thin wrappers over core, already tested through core. |
+
+### Misses we accept
+
+These lines stay red, and that's fine:
+
+- **`Display` text** for error enums (`SessionError`, `ScanError`, `ConfigError`): wording, not behavior.
+- **Windows-only paths** in `protection/mod.rs` (`canonical` with a `\\?\C:` prefix, `comparable` drive letters) and `atomic_file.rs` `sync_folder`: they run only on a Windows CI runner.
+- **Cross-disk move errors** (`executor.rs` CrossesDevices, `planner.rs` different-disk note): `other_disk.rs` covers them on Linux CI only.
+- **OS errors we can't produce on demand**, such as `read_dir` failing partway through or `try_lock` returning a non-WouldBlock error. They're each one `?` or `Err(e) => return Err(e)` line.
+- **`unreachable!`** in `Journal::create`.
+- **Paths with no folder or no name**: `executor.rs` `free_destination`, `journal.rs` `open_lock` and `atomic_file.rs` `write_atomically` with a bare name. The app only passes absolute paths to files inside a folder.
+- **Races with another program**: `Journals::reopen` of a Session gone since it was read just before (`journal.rs` 315–318), and `remove_if_there` finding the file already gone (`journal.rs` 503).
+- **SQLite's busy retry** in `open_database` (`database.rs` 34–39): reached only when SQLite gives up at once instead of waiting (seen on Windows). `many_opening_a_new_database_at_once_migrate_it_once` reaches it on some runs only, and holding a reader open doesn't, so it's red on most runs.
+- **Reading PDFs in a child process** (`grouping/src/read.rs` `pdf_text`, `pdf_child_main`, `pdf_child`): they need pdfium and tesseract, as tier 3 does. This is most of what keeps `read.rs` at 73%.
+- **Coverage-tool artifacts**: the `matches!(` line of `is_damaged` (`database.rs` 69) shows 0 though the function runs.
+
+---
+
+## Phase 1: Redo and creating folders (tier 1, highest risk)
+
+Redo currently has tests for Trash only. **Redo of a Move and of a Create Folder has never run in a test.** Add these to `core/tests/session.rs`:
+
+| # | Test | Covers |
+|---|---|---|
+| 1.1 | `redo_moves_an_undone_file_back_into_its_folder` | executor.rs 665–672 |
+| 1.2 | `redo_skips_a_move_whose_folder_was_removed_after_undo` | `folder_exists` 960–965 |
+| 1.3 | `redo_skips_a_move_when_a_new_file_took_its_name_and_says_so` (NameTaken) | `move_without_overwriting` 996, redo NameTaken |
+| 1.4 | `redo_makes_an_undone_folder_again` | 657–659 |
+| 1.5 | `redo_skips_a_folder_someone_already_made_again` | `create_folder` 970–973 |
+| 1.6 | `a_folder_that_cant_be_made_is_failed_not_skipped` (parent folder made read-only, `#[cfg(unix)]`) | `NotDone::failed`, session_journal.rs 81 (Failed state). **No test reaches a Failed state today.** |
+
+**Done when** every branch of the `redo_with_progress` closure and of `create_folder` runs.
+
+## Phase 2: Undo edge cases (tier 1)
+
+| # | Test | Covers |
+|---|---|---|
+| 2.1 | `undoing_a_folder_after_its_files_merges_them_back_into_the_remade_folder` | `merge_folder` 1013–1033, undo 544–547 |
+| 2.2 | `undoing_a_folder_keeps_items_whose_names_are_taken_and_says_which` | `merge_folder` kept-note branch |
+| 2.3 | `undoing_a_folder_from_the_system_trash_after_its_files_forgets_its_trash_record` (FakeTrash records `forget`) | 545–546 |
+| 2.4 | `undo_that_cant_move_back_leaves_the_file_and_says_where` (original folder read-only, `#[cfg(unix)]`) | 539, the `left` note without NameTaken |
+| 2.5 | `undo_of_an_older_session_passes_over_a_damaged_newer_journal` (reuse the damaging helper from `a_damaged_journal_doesnt_hide_the_other_sessions`) | `NewerSessions::read` 579 |
+| 2.6 | `undo_is_refused_while_a_nested_scan_root_holding_its_files_is_busy` (hold `lock_scan_root` on a subfolder) | `refuse_if_busy` 755, journal.rs 194–202 |
+| 2.7 | `undo_of_a_made_folder_that_is_already_gone_counts_as_done` | `remove_created_folder` 982 |
+| 2.8 | `undo_leaves_a_made_folder_that_now_holds_a_new_file` | 985–988 |
+
+## Phase 3: Run failure, cancel and crash paths (tier 1)
+
+| # | Test | Covers |
+|---|---|---|
+| 3.1 | `a_trash_that_refuses_but_takes_the_file_anyway_is_unrecoverable` (FakeTrash variant: delete, then return Err) | `send_to_trash` 833, `NotDone::unrecoverable` 115–117, `Summary::push` 58 |
+| 3.2 | `a_file_replaced_by_a_folder_since_the_scan_is_skipped_as_changed` | `unchanged` 884 |
+| 3.3 | `a_file_replaced_by_a_symlink_since_the_scan_is_skipped` (`#[cfg(unix)]`) | 884 |
+| 3.4 | `a_package_that_grew_since_the_scan_is_skipped` (a `.app` folder with a file added) | 887 |
+| 3.5 | `an_emptied_folder_that_became_a_file_is_skipped` / `…that_was_removed_is_skipped` | `ready_to_go` 913–914 |
+| 3.6 | `a_move_into_a_read_only_folder_is_skipped_with_the_os_reason` (`#[cfg(unix)]`) | `move_without_overwriting` 1008–1009 |
+| 3.7 | `stopping_a_run_keeps_the_session_when_a_file_cant_be_put_back` (extend `CancelsAt`) | `put_back_cancelled` 279–282 |
+| 3.8 | `a_crash_while_making_a_folder_is_settled_by_whether_it_exists` (one case for Run, one for Undo; write an intent with no outcome, as the existing crash tests do) | `settle_interrupted` 791, 793 |
+
+**Done when** `executor.rs` is at least 97% and every miss left is on the accepted-misses list.
+
+## Phase 4: Journal, locks and history (tier 1)
+
+| # | Test (file) | Covers |
+|---|---|---|
+| 4.1 | `locking_every_session_is_busy_while_one_scan_root_is_locked` (session.rs) | journal.rs 147 |
+| 4.2 | `busy_scan_root_finds_a_locked_folder_above_a_path_and_none_when_free` (session.rs) | journal.rs 178–202 |
+| 4.3 | `undoing_an_unknown_or_malformed_session_id_says_there_is_no_such_session` | journal.rs 315–318, 351 |
+| 4.4 | `an_old_journal_with_an_invalid_session_id_is_not_imported` | journal.rs 514 |
+| 4.5 | `a_scan_root_that_isnt_unicode_is_refused_before_anything_is_written` (`#[cfg(unix)]`, path from `OsStr::from_bytes`) | journal.rs 544–548 |
+| 4.6 | `two_sessions_started_in_the_same_millisecond_get_different_ids`. Write it only if it can be deterministic, by creating sessions in a tight loop until the IDs collide. | journal.rs 259–262 |
+| 4.7 | `where_now_is_the_destination_when_done_nothing_in_the_trash_and_the_source_otherwise` (unit test in sessions.rs) | sessions.rs 85–91 |
+| 4.8 | `a_kept_copy_moved_by_a_later_session_is_followed_to_where_it_is_now` | sessions.rs 188, 266 |
+| 4.9 | `a_kept_copy_later_trashed_is_shown_as_in_the_trash` / `…later_lost_is_unknown` | sessions.rs 261, 265, 267 |
+
+## Phase 5: Clash names and protection (tier 1)
+
+| # | Test | Covers |
+|---|---|---|
+| 5.1 | Table test for `clash::free_name` / `free_folder_name`: `a.pdf` → `a (1).pdf`; `a (2).pdf` → `a (3).pdf`; `a (x).pdf` is not a suffix; `v1.2` folder → `v1.2 (1)`; `.env` has no extension; letter case ignored | clash.rs 27, 40–44, 51, 57–62 |
+| 5.2 | `protection` leftovers: `refusal` stopping at a Disk Root above the path (`protection/mod.rs` 138) | 138 |
+
+After Phase 5, **tier 1 should be at ≥ 97%.** Re-measure, and make sure every red line left is on the accepted-misses list.
+
+---
+
+## Phase 6: Model-reply parsers (tier 2, cheap and valuable)
+
+Model output is untrusted text, so these pure functions should take any input without panicking. Write them as table tests inside the module (`#[cfg(test)]`), as `store.rs` already does.
+
+| # | Function | Cases |
+|---|---|---|
+| 6.1 | `card::parse_card` | well-formed reply; extra prose around it; missing fields; empty; garbage |
+| 6.2 | `place::parse` | a valid index; out of range; "none"; a number inside a sentence; empty |
+| 6.3 | `kinds::kind`, `kinds::matching_folder` | known and unknown extensions, case, a folder name matching a kind |
+
+## Phase 7: Rules (tier 2)
+
+| # | Where | Cases |
+|---|---|---|
+| 7.1 | `core/src/rules.rs` `rule_problem` | one table test, one row per refusal: min > max size, empty extension, empty name word, empty except-word, date with no days, unsafe folder template, unsafe meaning folder, meaning folder named twice |
+| 7.2 | `grouping/src/rules.rs` overlap | kinds overlap, dates overlap (within vs older), names apart (word vs pattern), in `grouping/tests/engine.rs` next to the existing overlap test |
+| 7.3 | `grouping/src/rules.rs` matching | `bucket` at its date edges, `folder_name` with `{year}/{month}/{day}`, `name_fits` with except-words, `pattern_matches` with `*` and `?` |
+
+## Phase 8: Reading text out of files (tier 2, pure parts only)
+
+| # | Function | Cases |
+|---|---|---|
+| 8.1 | `strip_html`, `decode_entities` | tags, scripts and styles dropped; `&amp;`, `&#233;`, `&#x00E9;`, a broken entity |
+| 8.2 | `strip_xml`, `office_text` | a tiny `.docx` and `.pptx` built in the test with the `zip` crate; a corrupt zip returns `None` |
+| 8.3 | `plain_word_share` | normal prose vs OCR noise |
+| 8.4 | `read()` dispatch | a `.txt`, an unknown binary, an empty file. PDF stays tier 3. |
+
+## Phase 9: Grouping engine paths (tier 2)
+
+`grouping/src/lib.rs` is at 72.8%. The gaps are in `analyse`, `grouped`, `sort_by_meaning`, `meaning_fit` and `question`. Add these to `grouping/tests/engine.rs` with the existing fake models:
+
+| # | Test |
+|---|---|
+| 9.1 | `a_meaning_rule_with_no_folder_close_enough_asks_the_model_where_it_goes` (`question`) |
+| 9.2 | `a_file_the_model_cant_place_is_left_where_it_is` |
+| 9.3 | `stopping_during_meaning_sorting_keeps_what_was_sorted` |
+| 9.4 | `two_suggested_folders_with_the_same_name_get_different_names` (`unused_name` 1322) |
+| 9.5 | `a_file_whose_card_failed_is_counted_as_left_out` |
+
+`similarity_report` (lines 1194–1288) is a debug report. **Move it to `trace.rs`, or leave it excluded.** Don't test it.
+
+## Phase 10: Planner, scanner and config (tier 2)
+
+| # | Test | Covers |
+|---|---|---|
+| 10.1 | `the_emptied_folders_plan_trashes_only_folders_still_empty` (plan.rs). **`build_emptied_folders_plan` is called by the app but never tested.** | planner.rs 119–125 |
+| 10.2 | `an_unreadable_entry_is_listed_and_the_scan_goes_on` (`#[cfg(unix)]`, chmod 000 subfolder) | scanner.rs 154–163 |
+| 10.3 | `save_config` refuses an invalid change and leaves the file untouched; keeps untouched keys as written; reports the right line and column in a later section | config.rs 241–321 |
+| 10.4 | `suggested_folders` gaps (57–66, 214–220): read the HTML report first, then add one test per behavior | |
+
+After Phase 10, **tier 2 should be at ≥ 85%.**
+
+---
+
+## Ground rules for every test
+
+- Name tests as a sentence about the behavior, like the existing ones (`redo_trashes_an_undone_file_again`).
+- Use `tests/common` (`scan_root`, `journal_dir`, `FakeTrash`) and extend `FakeTrash` instead of writing new trash fakes.
+- Use real temp folders and the real filesystem. Don't mock `fs`.
+- Gate anything that relies on Unix permissions or symlinks with `#[cfg(unix)]`. `chmod` doesn't stop root, so skip the test if it runs as root.
+- Make each test small and give it one assertion focus. Re-run coverage after each phase and tick it off here.
+
+## Progress
+
+- [x] Phase 1: Redo and creating folders
+- [x] Phase 2: Undo edge cases
+- [x] Phase 3: Run failure, cancel and crash
+- [x] Phase 4: Journal, locks and history
+- [x] Phase 5: Clash names and protection (tier 1 ≥ 97% on red lines with the System Trash run on CI; 96.4% in the table, see Results)
+- [x] Phase 6: Model-reply parsers
+- [x] Phase 7: Rules
+- [x] Phase 8: Reading text out of files
+- [x] Phase 9: Grouping engine paths
+- [x] Phase 10: Planner, scanner and config (tier 2 ≥ 85%)

@@ -1,15 +1,15 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::{Days, Local};
+use chrono::{Datelike, Days, Local, NaiveDate};
 use files_cleaner_core::{
-    load_config, scan, DateField, DateGrouping, GroupBy, MeaningFolder, NameHow, NameMatch, Rule,
-    RuleMatch,
+    load_config, scan, DateField, DateGrouping, DateMatch, GroupBy, MeaningFolder, NameHow,
+    NameMatch, Rule, RuleMatch, ScanResult,
 };
 use files_cleaner_grouping::{
-    analyse, files_to_read, group_by_rules, rule_overlaps, Basis, Card, CardStore, Content, Input,
-    Models, Question, Settings, Vector,
+    analyse, files_to_read, group_by_rules, rule_overlaps, Basis, Card, CardStore, Content,
+    Grouping, Input, Models, Question, Settings, SuggestedFolder, Vector,
 };
 
 struct FakeModels;
@@ -1060,4 +1060,1030 @@ fn a_meaning_rule_sends_each_file_to_the_most_like_named_folder_and_a_far_one_st
         ]
     );
     assert_eq!(grouping.ungrouped, [scan.root.join("bread.txt")]);
+}
+
+fn scan_folder() -> tempfile::TempDir {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-tmp");
+    fs::create_dir_all(&base).unwrap();
+    tempfile::Builder::new()
+        .prefix("scan-")
+        .tempdir_in(&base)
+        .unwrap()
+}
+
+fn scanned(root: &Path) -> ScanResult {
+    scan(root, &load_config("{}", root).unwrap()).unwrap()
+}
+
+fn grouped(
+    scan: &ScanResult,
+    store: &CardStore,
+    rules: &[Rule],
+    models: &mut dyn Models,
+    stop: &AtomicBool,
+) -> Grouping {
+    let input = Input {
+        scan,
+        settings: Settings::default(),
+        store,
+        pdfium: None,
+        tessdata: None,
+        rules,
+    };
+    analyse(&input, models, &AtomicBool::new(false), stop, |_| {})
+        .unwrap()
+        .grouping
+}
+
+fn file_names(files: &[PathBuf]) -> Vec<String> {
+    let mut names: Vec<String> = files
+        .iter()
+        .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn folder_named<'a>(grouping: &'a Grouping, name: &str) -> &'a SuggestedFolder {
+    grouping
+        .folders
+        .iter()
+        .find(|f| f.name == name)
+        .unwrap_or_else(|| panic!("no folder {name}"))
+}
+
+fn rule(matches: RuleMatch, group_by: GroupBy) -> Rule {
+    Rule {
+        enabled: true,
+        words: None,
+        matches,
+        group_by,
+    }
+}
+
+fn into_folder(name: &str) -> GroupBy {
+    GroupBy::Folder {
+        name: name.into(),
+        date: DateField::Changed,
+    }
+}
+
+fn days_ago(days: i64) -> NaiveDate {
+    Local::now().date_naive() - chrono::Duration::days(days)
+}
+
+fn changed_on(path: &Path, date: NaiveDate) {
+    let noon = date
+        .and_hms_opt(12, 0, 0)
+        .unwrap()
+        .and_local_timezone(Local)
+        .unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(noon.into())
+        .unwrap();
+}
+
+/// Whether the second Rule is found to overlap the first.
+fn overlap(first: RuleMatch, second: RuleMatch) -> bool {
+    let rules = [
+        rule(first, into_folder("First")),
+        rule(second, into_folder("Second")),
+    ];
+    rule_overlaps(&rules)[1] == Some(0)
+}
+
+fn named(how: NameHow, word: &str) -> RuleMatch {
+    RuleMatch {
+        name: Some(NameMatch {
+            how,
+            words: vec![word.into()],
+        }),
+        ..RuleMatch::default()
+    }
+}
+
+#[test]
+fn rules_overlap_by_kind_unless_their_kinds_and_extensions_rule_each_other_out() {
+    let kind = |k: &str| RuleMatch {
+        kind: Some(k.into()),
+        ..RuleMatch::default()
+    };
+    let extensions = |e: &[&str]| RuleMatch {
+        extensions: e.iter().map(|e| e.to_string()).collect(),
+        ..RuleMatch::default()
+    };
+    let cases = [
+        (
+            "same kind, any case",
+            kind("Images"),
+            kind(" images "),
+            true,
+        ),
+        ("different kinds", kind("Images"), kind("Documents"), false),
+        (
+            "a kind and one of its extensions",
+            kind("Images"),
+            extensions(&["JPG"]),
+            true,
+        ),
+        (
+            "a kind and none of its extensions",
+            kind("Images"),
+            extensions(&["pdf"]),
+            false,
+        ),
+        (
+            "extensions shared, dot or not",
+            extensions(&[".pdf", "doc"]),
+            extensions(&["PDF"]),
+            true,
+        ),
+        (
+            "no extension shared",
+            extensions(&["pdf"]),
+            extensions(&["png"]),
+            false,
+        ),
+        (
+            "no kind matches every kind",
+            RuleMatch::default(),
+            kind("Images"),
+            true,
+        ),
+    ];
+
+    for (case, first, second, expected) in cases {
+        assert_eq!(overlap(first, second), expected, "{case}");
+    }
+}
+
+#[test]
+fn date_rules_overlap_only_where_their_days_meet() {
+    let date = |field: DateField, within: Option<u32>, older: Option<u32>| RuleMatch {
+        date: Some(DateMatch {
+            field,
+            within_days: within,
+            older_than_days: older,
+        }),
+        ..RuleMatch::default()
+    };
+    let within_7 = || date(DateField::Changed, Some(7), None);
+    let cases = [
+        (
+            "older than 6 meets within 7 at day 7",
+            date(DateField::Changed, None, Some(6)),
+            true,
+        ),
+        (
+            "older than 7 starts after within 7 ends",
+            date(DateField::Changed, None, Some(7)),
+            false,
+        ),
+        (
+            "older than 8 is further still",
+            date(DateField::Changed, None, Some(8)),
+            false,
+        ),
+        (
+            "a date added may be any date changed",
+            date(DateField::Added, None, Some(7)),
+            true,
+        ),
+        (
+            "within 3 lies inside within 7",
+            date(DateField::Changed, Some(3), None),
+            true,
+        ),
+    ];
+
+    for (case, other, expected) in cases {
+        assert_eq!(overlap(within_7(), other), expected, "{case}");
+    }
+}
+
+#[test]
+fn size_rules_overlap_only_where_their_sizes_meet() {
+    let at_most_100 = || RuleMatch {
+        max_size: Some(100),
+        ..RuleMatch::default()
+    };
+    let at_least = |min: u64| RuleMatch {
+        min_size: Some(min),
+        ..RuleMatch::default()
+    };
+
+    assert!(overlap(at_most_100(), at_least(99)), "one byte below");
+    assert!(overlap(at_most_100(), at_least(100)), "exactly at");
+    assert!(!overlap(at_most_100(), at_least(101)), "one byte above");
+}
+
+#[test]
+fn name_rules_are_apart_only_when_their_words_can_never_fit_one_name() {
+    let cases = [
+        (
+            "two different whole names",
+            named(NameHow::Is, "report"),
+            named(NameHow::Is, "invoice"),
+            false,
+        ),
+        (
+            "one whole name",
+            named(NameHow::Is, "Report"),
+            named(NameHow::Is, "report"),
+            true,
+        ),
+        (
+            "a whole name and its stem with more",
+            named(NameHow::Is, "report"),
+            named(NameHow::Is, "report final"),
+            true,
+        ),
+        (
+            "starts that differ",
+            named(NameHow::StartsWith, "inv"),
+            named(NameHow::StartsWith, "rep"),
+            false,
+        ),
+        (
+            "one start inside the other",
+            named(NameHow::StartsWith, "inv"),
+            named(NameHow::StartsWith, "invoice"),
+            true,
+        ),
+        (
+            "a word and a pattern",
+            named(NameHow::Is, "report"),
+            named(NameHow::Pattern, "x*"),
+            true,
+        ),
+        (
+            "a word inside a name",
+            named(NameHow::Contains, "invoice"),
+            named(NameHow::Contains, "tax"),
+            true,
+        ),
+    ];
+
+    for (case, first, second, expected) in cases {
+        assert_eq!(overlap(first, second), expected, "{case}");
+    }
+}
+
+#[test]
+fn a_rule_leaving_out_every_word_of_another_is_apart_from_it_but_not_from_a_pattern() {
+    let except_draft = || RuleMatch {
+        except_names: vec!["Draft".into()],
+        ..RuleMatch::default()
+    };
+
+    assert!(!overlap(named(NameHow::Contains, "draft"), except_draft()));
+    assert!(!overlap(
+        except_draft(),
+        named(NameHow::StartsWith, "draft_")
+    ));
+    assert!(overlap(named(NameHow::Pattern, "draft*"), except_draft()));
+}
+
+#[test]
+fn a_within_days_rule_takes_files_up_to_and_including_that_many_days_old() {
+    let dir = scan_folder();
+    let root = dir.path();
+    for days in [2, 3, 4] {
+        let path = root.join(format!("{days} days.txt"));
+        fs::write(&path, "").unwrap();
+        changed_on(&path, days_ago(days));
+    }
+    let scan = scanned(root);
+    let rules = [rule(
+        RuleMatch {
+            date: Some(DateMatch {
+                field: DateField::Changed,
+                within_days: Some(3),
+                older_than_days: None,
+            }),
+            ..RuleMatch::default()
+        },
+        into_folder("Recent"),
+    )];
+
+    let grouping = group_by_rules(&scan, &rules, false);
+
+    assert_eq!(
+        file_names(&folder_named(&grouping, "Recent").files),
+        ["2 days.txt", "3 days.txt"]
+    );
+}
+
+#[test]
+fn an_older_than_days_rule_takes_only_files_more_than_that_many_days_old() {
+    let dir = scan_folder();
+    let root = dir.path();
+    for days in [2, 3, 4] {
+        let path = root.join(format!("{days} days.txt"));
+        fs::write(&path, "").unwrap();
+        changed_on(&path, days_ago(days));
+    }
+    let scan = scanned(root);
+    let rules = [rule(
+        RuleMatch {
+            date: Some(DateMatch {
+                field: DateField::Changed,
+                within_days: None,
+                older_than_days: Some(3),
+            }),
+            ..RuleMatch::default()
+        },
+        into_folder("Old"),
+    )];
+
+    let grouping = group_by_rules(&scan, &rules, false);
+
+    assert_eq!(
+        file_names(&folder_named(&grouping, "Old").files),
+        ["4 days.txt"]
+    );
+}
+
+#[test]
+fn a_size_rule_takes_files_exactly_at_its_smallest_and_largest_sizes() {
+    let dir = scan_folder();
+    let root = dir.path();
+    for size in [9, 10, 11, 19, 20, 21] {
+        fs::write(root.join(format!("{size} bytes.txt")), "x".repeat(size)).unwrap();
+    }
+    let scan = scanned(root);
+    let rules = [rule(
+        RuleMatch {
+            min_size: Some(10),
+            max_size: Some(20),
+            ..RuleMatch::default()
+        },
+        into_folder("Mid"),
+    )];
+
+    let grouping = group_by_rules(&scan, &rules, false);
+
+    assert_eq!(
+        file_names(&folder_named(&grouping, "Mid").files),
+        [
+            "10 bytes.txt",
+            "11 bytes.txt",
+            "19 bytes.txt",
+            "20 bytes.txt"
+        ]
+    );
+}
+
+#[test]
+fn date_buckets_put_each_file_by_its_distance_from_today() {
+    let dir = scan_folder();
+    let root = dir.path();
+    let today = Local::now().date_naive();
+    let monday = today - chrono::Duration::days(i64::from(today.weekday().num_days_from_monday()));
+    let mut expected = vec![
+        ("tomorrow", days_ago(-1), "Today"),
+        ("today", today, "Today"),
+        ("yesterday", days_ago(1), "Yesterday"),
+        ("last year", days_ago(400), "Older"),
+    ];
+    // Today and yesterday come first, so the week's and month's edges are
+    // only checked when they are further back.
+    if today - monday >= chrono::Duration::days(2) {
+        expected.push(("monday", monday, "This week"));
+    }
+    let sunday = monday - chrono::Duration::days(1);
+    if today - sunday >= chrono::Duration::days(2) {
+        let bucket = if sunday.month() == today.month() {
+            "This month"
+        } else {
+            "Older"
+        };
+        expected.push(("sunday before", sunday, bucket));
+    }
+    let first_of_month = today.with_day(1).unwrap();
+    if first_of_month < monday && today - first_of_month >= chrono::Duration::days(2) {
+        expected.push(("first of month", first_of_month, "This month"));
+    }
+    let last_of_last_month = first_of_month - chrono::Duration::days(1);
+    if last_of_last_month < monday {
+        expected.push(("end of last month", last_of_last_month, "Older"));
+    }
+    for (name, date, _) in &expected {
+        let path = root.join(format!("{name}.txt"));
+        fs::write(&path, "").unwrap();
+        changed_on(&path, *date);
+    }
+    let scan = scanned(root);
+    let rules = [rule(
+        RuleMatch::default(),
+        GroupBy::Date {
+            date: DateField::Changed,
+            by: DateGrouping::Buckets,
+        },
+    )];
+
+    let grouping = group_by_rules(&scan, &rules, false);
+
+    for (name, _, bucket) in expected {
+        let file = scan.root.join(format!("{name}.txt"));
+        assert!(
+            folder_named(&grouping, bucket).files.contains(&file),
+            "{name} should be in {bucket}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_name_with_year_month_and_day_nests_the_file_by_its_date() {
+    let dir = scan_folder();
+    let root = dir.path();
+    let path = root.join("beach.png");
+    fs::write(&path, "").unwrap();
+    changed_on(&path, NaiveDate::from_ymd_opt(2025, 3, 14).unwrap());
+    let scan = scanned(root);
+    let rules = [rule(
+        RuleMatch::default(),
+        into_folder("Photos/{year}/{month}/{day}"),
+    )];
+
+    let grouping = group_by_rules(&scan, &rules, false);
+
+    assert_eq!(
+        folder_named(&grouping, "Photos/2025/2025-03/2025-03-14").files,
+        [scan.root.join("beach.png")]
+    );
+}
+
+#[test]
+fn except_words_leave_out_a_file_whatever_its_case_accents_or_separators() {
+    let dir = scan_folder();
+    let root = dir.path();
+    for name in [
+        "Report_FINAL-copy.pdf",
+        "ban nhap 2.pdf",
+        "Report final.pdf",
+        "notes.pdf",
+    ] {
+        fs::write(root.join(name), "").unwrap();
+    }
+    let scan = scanned(root);
+    let rules = [rule(
+        RuleMatch {
+            extensions: vec!["pdf".into()],
+            except_names: vec!["final copy".into(), "Bản nháp".into()],
+            ..RuleMatch::default()
+        },
+        into_folder("Papers"),
+    )];
+
+    let grouping = group_by_rules(&scan, &rules, false);
+
+    assert_eq!(
+        file_names(&folder_named(&grouping, "Papers").files),
+        ["Report final.pdf", "notes.pdf"]
+    );
+}
+
+#[test]
+fn a_star_in_a_name_pattern_stands_for_any_characters_or_none() {
+    let dir = scan_folder();
+    let root = dir.path();
+    for name in [
+        "Screenshot 2024-01-02.png",
+        "screenshot.png",
+        "My Screenshot.png",
+    ] {
+        fs::write(root.join(name), "").unwrap();
+    }
+    let scan = scanned(root);
+    let rules = [rule(
+        named(NameHow::Pattern, "Screenshot*"),
+        into_folder("Screenshots"),
+    )];
+
+    let grouping = group_by_rules(&scan, &rules, false);
+
+    assert_eq!(
+        file_names(&folder_named(&grouping, "Screenshots").files),
+        ["Screenshot 2024-01-02.png", "screenshot.png"]
+    );
+}
+
+#[test]
+fn a_question_mark_in_a_name_pattern_stands_for_exactly_one_character() {
+    let dir = scan_folder();
+    let root = dir.path();
+    for name in ["IMG_1234.jpg", "IMG_123.jpg", "IMG_12345.jpg"] {
+        fs::write(root.join(name), "").unwrap();
+    }
+    let scan = scanned(root);
+    let rules = [rule(
+        named(NameHow::Pattern, "IMG_????"),
+        into_folder("Camera"),
+    )];
+
+    let grouping = group_by_rules(&scan, &rules, false);
+
+    assert_eq!(
+        file_names(&folder_named(&grouping, "Camera").files),
+        ["IMG_1234.jpg"]
+    );
+}
+
+/// A draft is as close to both folders, so only the LLM can choose; it picks
+/// "Research".
+struct TieModels<'a> {
+    stop_after_asking: Option<&'a AtomicBool>,
+    asked: Vec<(String, Vec<String>)>,
+}
+
+impl Models for TieModels<'_> {
+    fn card_model_id(&self) -> String {
+        "tie-card".to_string()
+    }
+
+    fn embedding_model_id(&self) -> String {
+        "tie-embedding".to_string()
+    }
+
+    fn card(&mut self, content: &Content) -> Result<Card, String> {
+        Ok(Card {
+            topic: String::new(),
+            kind: "notes".to_string(),
+            summary: content.body.clone(),
+        })
+    }
+
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vector>, String> {
+        Ok(texts
+            .iter()
+            .map(|t| {
+                let t = t.to_lowercase();
+                if t.contains("draft") {
+                    vec![1.0, 1.0, 0.0]
+                } else if t.contains("thesis") {
+                    vec![1.0, 0.0, 0.0]
+                } else if t.contains("research") {
+                    vec![0.0, 1.0, 0.0]
+                } else {
+                    vec![0.0, 0.0, 1.0]
+                }
+            })
+            .collect())
+    }
+
+    fn place(&mut self, question: &Question) -> Result<Option<usize>, String> {
+        self.asked.push((
+            question.file_name.clone(),
+            question.folders.iter().map(|f| f.name.clone()).collect(),
+        ));
+        if let Some(stop) = self.stop_after_asking {
+            stop.store(true, Ordering::Relaxed);
+        }
+        Ok(question.folders.iter().position(|f| f.name == "Research"))
+    }
+
+    fn device(&self) -> Option<String> {
+        None
+    }
+}
+
+fn thesis_or_research() -> Rule {
+    rule(
+        RuleMatch::default(),
+        GroupBy::Meaning {
+            folders: vec![
+                MeaningFolder {
+                    name: "Thesis".into(),
+                    description: None,
+                },
+                MeaningFolder {
+                    name: "Research".into(),
+                    description: None,
+                },
+            ],
+        },
+    )
+}
+
+#[test]
+fn a_meaning_rule_with_no_one_folder_closest_asks_the_model_where_the_file_goes() {
+    let dir = scan_folder();
+    let root = dir.path();
+    fs::write(
+        root.join("draft.txt"),
+        "A rough draft of the second chapter.",
+    )
+    .unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(root);
+    let mut models = TieModels {
+        stop_after_asking: None,
+        asked: Vec::new(),
+    };
+
+    let grouping = grouped(
+        &scan,
+        &CardStore::open(store_dir.path()),
+        &[thesis_or_research()],
+        &mut models,
+        &AtomicBool::new(false),
+    );
+
+    assert_eq!(
+        models.asked,
+        [(
+            "draft.txt".to_string(),
+            vec!["Thesis".to_string(), "Research".to_string()]
+        )]
+    );
+    let research = folder_named(&grouping, "Research");
+    assert_eq!(research.files, [scan.root.join("draft.txt")]);
+    assert_eq!(research.basis, Basis::Rule);
+}
+
+#[test]
+fn stopping_during_meaning_sorting_keeps_what_was_sorted() {
+    let dir = scan_folder();
+    let root = dir.path();
+    fs::write(
+        root.join("draft 1.txt"),
+        "A rough draft of the second chapter.",
+    )
+    .unwrap();
+    fs::write(
+        root.join("draft 2.txt"),
+        "Another rough draft of the third chapter.",
+    )
+    .unwrap();
+    fs::write(
+        root.join("thesis.txt"),
+        "Thesis chapter one on river ecology.",
+    )
+    .unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(root);
+    let stop = AtomicBool::new(false);
+    let mut models = TieModels {
+        stop_after_asking: Some(&stop),
+        asked: Vec::new(),
+    };
+
+    let grouping = grouped(
+        &scan,
+        &CardStore::open(store_dir.path()),
+        &[thesis_or_research()],
+        &mut models,
+        &stop,
+    );
+
+    assert_eq!(models.asked.len(), 1);
+    assert_eq!(
+        folder_named(&grouping, "Research").files,
+        [scan.root.join("draft 1.txt")]
+    );
+    assert_eq!(
+        folder_named(&grouping, "Thesis").files,
+        [scan.root.join("thesis.txt")]
+    );
+    assert_eq!(grouping.ungrouped, [scan.root.join("draft 2.txt")]);
+}
+
+#[test]
+fn a_meaning_rule_with_no_folders_proposes_them_from_its_files_topics() {
+    let dir = scan_folder();
+    let root = dir.path();
+    let text = "Week one lecture on algorithms, sorting and searching with worked examples.";
+    for name in ["week 1.txt", "week 2.txt", "week 3.txt"] {
+        fs::write(root.join(name), format!("{name}: {text}")).unwrap();
+    }
+    fs::write(root.join("recipe.txt"), "A recipe for bread with pork.").unwrap();
+    fs::create_dir(root.join("cs101")).unwrap();
+    fs::write(root.join("cs101/board.png"), "").unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(root);
+    let rules = [rule(
+        RuleMatch::default(),
+        GroupBy::Meaning { folders: vec![] },
+    )];
+
+    let grouping = grouped(
+        &scan,
+        &CardStore::open(store_dir.path()),
+        &rules,
+        &mut FakeModels,
+        &AtomicBool::new(false),
+    );
+
+    let cs101 = folder_named(&grouping, "CS101");
+    assert_eq!(
+        file_names(&cs101.files),
+        ["week 1.txt", "week 2.txt", "week 3.txt"]
+    );
+    assert_eq!(cs101.basis, Basis::Rule);
+    assert_eq!(cs101.existing, Some(scan.root.join("cs101")));
+    assert_eq!(grouping.ungrouped, [scan.root.join("recipe.txt")]);
+}
+
+struct PlacingInRecipes;
+
+impl Models for PlacingInRecipes {
+    fn card_model_id(&self) -> String {
+        FakeModels.card_model_id()
+    }
+
+    fn embedding_model_id(&self) -> String {
+        FakeModels.embedding_model_id()
+    }
+
+    fn card(&mut self, content: &Content) -> Result<Card, String> {
+        FakeModels.card(content)
+    }
+
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vector>, String> {
+        FakeModels.embed(texts)
+    }
+
+    fn place(&mut self, question: &Question) -> Result<Option<usize>, String> {
+        Ok(question
+            .folders
+            .iter()
+            .position(|f| f.existing && f.name == "Recipes"))
+    }
+
+    fn device(&self) -> Option<String> {
+        FakeModels.device()
+    }
+}
+
+#[test]
+fn a_file_left_out_can_be_placed_in_an_existing_subfolder() {
+    let dir = scan_folder();
+    let root = dir.path();
+    let text = "Week one lecture on algorithms, sorting and searching with worked examples.";
+    for name in ["week 1.txt", "week 2.txt", "week 3.txt"] {
+        fs::write(root.join(name), format!("{name}: {text}")).unwrap();
+    }
+    fs::write(root.join("bread.txt"), "A recipe for bread with pork.").unwrap();
+    fs::create_dir(root.join("Recipes")).unwrap();
+    fs::write(root.join("Recipes/pho.txt"), "Beef broth with star anise.").unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(root);
+
+    let grouping = grouped(
+        &scan,
+        &CardStore::open(store_dir.path()),
+        &[],
+        &mut PlacingInRecipes,
+        &AtomicBool::new(false),
+    );
+
+    let recipes = folder_named(&grouping, "Recipes");
+    assert_eq!(recipes.files, [scan.root.join("bread.txt")]);
+    assert_eq!(recipes.basis, Basis::Existing);
+    assert_eq!(recipes.existing, Some(scan.root.join("Recipes")));
+}
+
+/// As when the LLM fails to answer.
+struct FailingToPlace {
+    asked: usize,
+}
+
+impl Models for FailingToPlace {
+    fn card_model_id(&self) -> String {
+        FakeModels.card_model_id()
+    }
+
+    fn embedding_model_id(&self) -> String {
+        FakeModels.embedding_model_id()
+    }
+
+    fn card(&mut self, content: &Content) -> Result<Card, String> {
+        FakeModels.card(content)
+    }
+
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vector>, String> {
+        FakeModels.embed(texts)
+    }
+
+    fn place(&mut self, _: &Question) -> Result<Option<usize>, String> {
+        self.asked += 1;
+        Err("the model gave up".to_string())
+    }
+
+    fn device(&self) -> Option<String> {
+        FakeModels.device()
+    }
+}
+
+#[test]
+fn a_file_the_model_cant_place_is_left_where_it_is_and_asked_about_again_next_time() {
+    let dir = scan_folder();
+    let root = dir.path();
+    let text = "Week one lecture on algorithms, sorting and searching with worked examples.";
+    for name in ["week 1.txt", "week 2.txt", "week 3.txt"] {
+        fs::write(root.join(name), format!("{name}: {text}")).unwrap();
+    }
+    fs::write(root.join("recipe.txt"), "A recipe for bread with pork.").unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let store = CardStore::open(store_dir.path());
+    let scan = scanned(root);
+    let mut models = FailingToPlace { asked: 0 };
+
+    for _ in 0..2 {
+        let grouping = grouped(&scan, &store, &[], &mut models, &AtomicBool::new(false));
+        assert_eq!(grouping.ungrouped, [scan.root.join("recipe.txt")]);
+        assert_eq!(folder_named(&grouping, "CS101").files.len(), 3);
+    }
+    assert_eq!(models.asked, 2);
+}
+
+#[test]
+fn two_suggested_folders_with_the_same_name_get_different_names() {
+    let dir = scan_folder();
+    let root = dir.path();
+    let text = "Week one lecture on algorithms, sorting and searching with worked examples.";
+    for name in ["week 1.txt", "week 2.txt", "week 3.txt"] {
+        fs::write(root.join(name), format!("{name}: {text}")).unwrap();
+    }
+    fs::write(root.join("diagram.png"), "").unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(root);
+    let rules = [rule(
+        RuleMatch {
+            extensions: vec!["png".into()],
+            ..RuleMatch::default()
+        },
+        into_folder("CS101"),
+    )];
+
+    let grouping = grouped(
+        &scan,
+        &CardStore::open(store_dir.path()),
+        &rules,
+        &mut FakeModels,
+        &AtomicBool::new(false),
+    );
+
+    assert_eq!(
+        folder_named(&grouping, "CS101").files,
+        [scan.root.join("diagram.png")]
+    );
+    assert_eq!(folder_named(&grouping, "CS101 (1)").files.len(), 3);
+}
+
+/// As when the LLM fails on one file.
+struct FailingCardFor(&'static str);
+
+impl Models for FailingCardFor {
+    fn card_model_id(&self) -> String {
+        FakeModels.card_model_id()
+    }
+
+    fn embedding_model_id(&self) -> String {
+        FakeModels.embedding_model_id()
+    }
+
+    fn card(&mut self, content: &Content) -> Result<Card, String> {
+        if content.body.starts_with(self.0) {
+            return Err("the model gave up".to_string());
+        }
+        FakeModels.card(content)
+    }
+
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vector>, String> {
+        FakeModels.embed(texts)
+    }
+
+    fn place(&mut self, question: &Question) -> Result<Option<usize>, String> {
+        FakeModels.place(question)
+    }
+
+    fn device(&self) -> Option<String> {
+        FakeModels.device()
+    }
+}
+
+#[test]
+fn a_file_whose_card_failed_is_counted_as_left_out() {
+    let dir = scan_folder();
+    let root = dir.path();
+    let text = "Week one lecture on algorithms, sorting and searching with worked examples.";
+    for name in ["week 1.txt", "week 2.txt", "week 3.txt", "broken.txt"] {
+        fs::write(root.join(name), format!("{name}: {text}")).unwrap();
+    }
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(root);
+
+    let grouping = grouped(
+        &scan,
+        &CardStore::open(store_dir.path()),
+        &[],
+        &mut FailingCardFor("broken.txt"),
+        &AtomicBool::new(false),
+    );
+
+    let broken = scan.root.join("broken.txt");
+    assert_eq!(grouping.ungrouped, std::slice::from_ref(&broken));
+    assert_eq!(
+        file_names(&folder_named(&grouping, "CS101").files),
+        ["week 1.txt", "week 2.txt", "week 3.txt"]
+    );
+    assert!(!grouping.summaries.contains_key(&broken));
+}
+
+/// Every file looks alike, so only how many share a topic decides whether
+/// their group is named.
+struct AlikeModels;
+
+impl Models for AlikeModels {
+    fn card_model_id(&self) -> String {
+        "alike-card".to_string()
+    }
+
+    fn embedding_model_id(&self) -> String {
+        "alike-embedding".to_string()
+    }
+
+    fn card(&mut self, content: &Content) -> Result<Card, String> {
+        let topic = content.body.split('|').next().unwrap_or("").trim();
+        Ok(Card {
+            topic: topic.to_string(),
+            kind: "notes".to_string(),
+            summary: String::new(),
+        })
+    }
+
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vector>, String> {
+        Ok(texts.iter().map(|_| vec![1.0, 0.0]).collect())
+    }
+
+    fn place(&mut self, _: &Question) -> Result<Option<usize>, String> {
+        Ok(None)
+    }
+
+    fn device(&self) -> Option<String> {
+        None
+    }
+}
+
+fn folders_for_topics(topics: &[&str]) -> Vec<String> {
+    let dir = scan_folder();
+    let root = dir.path();
+    for (i, topic) in topics.iter().enumerate() {
+        fs::write(
+            root.join(format!("file {i}.txt")),
+            format!("{topic} | notes from a class on this subject, part {i}"),
+        )
+        .unwrap();
+    }
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(root);
+    let grouping = grouped(
+        &scan,
+        &CardStore::open(store_dir.path()),
+        &[],
+        &mut AlikeModels,
+        &AtomicBool::new(false),
+    );
+    grouping.folders.iter().map(|f| f.name.clone()).collect()
+}
+
+#[test]
+fn a_group_is_named_by_a_topic_only_when_at_least_half_its_files_share_it() {
+    assert!(
+        folders_for_topics(&["Alpha", "Alpha", "Beta", "Gamma", "Delta"]).is_empty(),
+        "2 of 5 is under half"
+    );
+    assert_eq!(
+        folders_for_topics(&["Alpha", "Alpha", "Beta", "Gamma"]),
+        ["Alpha"],
+        "2 of 4 is exactly half"
+    );
+    assert_eq!(
+        folders_for_topics(&["Alpha", "Alpha", "Beta"]),
+        ["Alpha"],
+        "2 of 3 is over half"
+    );
+}
+
+#[test]
+fn a_group_is_named_by_a_topic_only_when_at_least_two_files_share_it() {
+    assert!(
+        folders_for_topics(&["Alpha", "Beta"]).is_empty(),
+        "one file is under two"
+    );
+    assert_eq!(
+        folders_for_topics(&["Alpha", "Alpha"]),
+        ["Alpha"],
+        "exactly two"
+    );
+    assert_eq!(
+        folders_for_topics(&["Alpha", "Alpha", "Alpha"]),
+        ["Alpha"],
+        "three is over two"
+    );
 }

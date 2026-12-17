@@ -250,6 +250,10 @@ fn an_unreadable_folder_is_counted_and_the_scan_carries_on() {
     write(dir.path(), "locked/inside.txt", "i");
     let locked = dir.path().join("locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&locked).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return; // Running as root, which permissions don't stop.
+    }
 
     let result = scan(dir.path(), &empty_config(dir.path()));
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
@@ -269,6 +273,10 @@ fn a_package_with_an_unreadable_folder_inside_is_still_listed() {
     write(dir.path(), "Tool.app/Contents/Locked/secret", "secret");
     let locked = dir.path().join("Tool.app/Contents/Locked");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&locked).is_ok() {
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        return; // Running as root, which permissions don't stop.
+    }
 
     let result = scan(dir.path(), &empty_config(dir.path()));
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
@@ -276,4 +284,34 @@ fn a_package_with_an_unreadable_folder_inside_is_still_listed() {
 
     assert_eq!(relative_paths(&result, dir.path()), ["Tool.app"]);
     assert_eq!(result.entries[0].size, 5, "counts what it can read");
+}
+
+#[test]
+#[cfg(unix)]
+fn an_unreadable_entry_is_listed_and_the_scan_goes_on() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scan_root();
+    write(dir.path(), "fine.txt", "f");
+    write(dir.path(), "dim/hidden-details.txt", "h");
+    write(dir.path(), "later/also-fine.txt", "a");
+    // Its names can be listed, but nothing about them read.
+    let dim = dir.path().join("dim");
+    fs::set_permissions(&dim, fs::Permissions::from_mode(0o444)).unwrap();
+    if fs::metadata(dim.join("hidden-details.txt")).is_ok() {
+        fs::set_permissions(&dim, fs::Permissions::from_mode(0o755)).unwrap();
+        return; // Running as root, which permissions don't stop.
+    }
+
+    let result = scan(dir.path(), &empty_config(dir.path()));
+    fs::set_permissions(&dim, fs::Permissions::from_mode(0o755)).unwrap();
+    let result = result.unwrap();
+
+    assert_eq!(
+        relative_paths(&result, dir.path()),
+        ["fine.txt", "later/also-fine.txt"]
+    );
+    assert_eq!(
+        result.unreadable,
+        [real_path(dir.path()).join("dim/hidden-details.txt")]
+    );
 }

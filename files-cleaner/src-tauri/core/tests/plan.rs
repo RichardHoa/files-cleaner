@@ -6,10 +6,14 @@ use std::sync::atomic::AtomicBool;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{
-    build_plan, build_plan_with_progress, config, empty_config, scan_root, symlink, write,
+    build_plan, build_plan_with_progress, config, empty_config, real_path, scan_root, symlink,
+    write, FakeTrash,
 };
 
-use files_cleaner_core::{duplicate_groups, scan, OperationKind, Plan, Reason};
+use files_cleaner_core::{
+    build_emptied_folders_plan, different_disks, duplicate_groups, scan, OperationKind, Plan,
+    Reason,
+};
 
 fn set_modified(path: &Path, secs: u64) {
     let time = UNIX_EPOCH + Duration::from_secs(secs);
@@ -361,4 +365,78 @@ fn a_symlink_is_never_a_duplicate_of_the_file_it_points_to() {
     );
 
     assert!(trashed(&plan_for(dir.path())).is_empty());
+}
+
+fn emptied_folders_plan(root: &Path, folders: &[&str], trash: &FakeTrash) -> (Plan, Vec<String>) {
+    let scan = scan(root, &empty_config(root)).unwrap();
+    let folders: Vec<_> = folders.iter().map(|f| scan.root.join(f)).collect();
+    let plan = build_emptied_folders_plan(&scan, trash, &folders);
+    let mut trashed: Vec<String> = plan
+        .operations
+        .iter()
+        .map(|op| op.relative_path.join("/"))
+        .collect();
+    trashed.sort();
+    (plan, trashed)
+}
+
+#[test]
+fn the_emptied_folders_plan_trashes_only_folders_still_empty() {
+    let dir = scan_root();
+    let root = dir.path();
+    for folder in ["Empty", "Refilled", "Outer/Inner"] {
+        fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    write(root, "Metadata/.DS_Store", "");
+    write(root, "keep.txt", "keep");
+    let scanned = scan(root, &empty_config(root)).unwrap();
+    write(root, "Refilled/new.txt", "arrived after the scan");
+    let folders: Vec<_> = ["Empty", "Refilled", "Outer", "Outer/Inner", "Metadata"]
+        .iter()
+        .map(|f| scanned.root.join(f))
+        .collect();
+
+    let plan = build_emptied_folders_plan(&scanned, &FakeTrash::new(Path::new("")), &folders);
+
+    let mut trashed: Vec<(String, OperationKind, &Reason, bool)> = plan
+        .operations
+        .iter()
+        .map(|op| (op.relative_path.join("/"), op.kind, &op.reason, op.ticked))
+        .collect();
+    trashed.sort_by(|a, b| a.0.cmp(&b.0));
+    let emptied = |path: &str| {
+        (
+            path.to_string(),
+            OperationKind::Trash,
+            &Reason::EmptiedFolder,
+            true,
+        )
+    };
+    assert_eq!(
+        trashed,
+        [emptied("Empty"), emptied("Metadata"), emptied("Outer")]
+    );
+}
+
+#[test]
+fn an_empty_folder_on_a_drive_with_no_trash_is_listed_but_cant_be_ticked() {
+    let dir = scan_root();
+    fs::create_dir_all(dir.path().join("Empty")).unwrap();
+    let mut trash = FakeTrash::new(Path::new(""));
+    trash.blocks = vec![real_path(dir.path())];
+
+    let (plan, trashed) = emptied_folders_plan(dir.path(), &["Empty"], &trash);
+
+    assert_eq!(trashed, ["Empty"]);
+    let op = &plan.operations[0];
+    assert!(!op.ticked);
+    assert_eq!(op.error.as_deref(), Some("This drive has no Trash"));
+}
+
+#[test]
+fn paths_whose_disk_cant_be_told_count_as_on_the_same_disk() {
+    assert!(!different_disks(
+        Path::new("no-such-folder/file.txt"),
+        Path::new("another-missing-folder")
+    ));
 }

@@ -17,8 +17,9 @@ use common::{
 use files_cleaner_core::{
     self as core, delete_all_sessions, forget_all_files, list_sessions, lock_scan_root,
     recent_scan_roots, record_recent_scan_root, scan, session_details, FileChoice, FileRecords,
-    FolderChoice, KeptCopy, OperationKind, OperationState, OsTrash, Plan, Reason, RunPhase,
-    SessionDetails, SessionError, SessionInfo, SessionStatus, SuggestedFolderChoice, Summary,
+    FolderChoice, KeptCopy, NoteKind, OperationKind, OperationState, OsTrash, Plan, Reason,
+    RunPhase, SessionDetails, SessionError, SessionInfo, SessionStatus, SuggestedFolderChoice,
+    Summary,
 };
 use tempfile::TempDir;
 
@@ -74,13 +75,15 @@ fn plan_for(root: &Path) -> Plan {
     build_plan(&scan(root, &config).unwrap(), &config)
 }
 
-fn id_of(plan: &Plan, relative: &str) -> String {
+fn op_at<'a>(plan: &'a Plan, relative: &str) -> &'a core::Operation {
     plan.operations
         .iter()
         .find(|op| op.relative_path.join("/") == relative)
         .unwrap()
-        .id
-        .clone()
+}
+
+fn id_of(plan: &Plan, relative: &str) -> String {
+    op_at(plan, relative).id.clone()
 }
 
 fn landed(journal: &Path, id: &str, relative: &str) -> PathBuf {
@@ -204,6 +207,20 @@ struct CancelsAt<'a> {
     at: usize,
     trashed: Cell<usize>,
     cancel: &'a AtomicBool,
+    /// A new file takes each trashed one's name, so none can be put back.
+    fills_its_place: bool,
+}
+
+impl<'a> CancelsAt<'a> {
+    fn new(journal: &Path, at: usize, cancel: &'a AtomicBool) -> Self {
+        CancelsAt {
+            trash: FakeTrash::new(journal),
+            at,
+            trashed: Cell::new(0),
+            cancel,
+            fills_its_place: false,
+        }
+    }
 }
 
 impl OsTrash for CancelsAt<'_> {
@@ -216,7 +233,11 @@ impl OsTrash for CancelsAt<'_> {
         if self.trashed.get() == self.at {
             self.cancel.store(true, Ordering::Relaxed);
         }
-        self.trash.trash(path)
+        let landed = self.trash.trash(path)?;
+        if self.fills_its_place {
+            fs::write(path, "a new file").unwrap();
+        }
+        Ok(landed)
     }
 
     fn put_back(&self, landed: &Path, to: &Path) -> Result<(), String> {
@@ -235,12 +256,7 @@ fn a_run_cancelled_part_way_puts_everything_back_and_keeps_no_session() {
     let before = snapshot(dir.path());
     let plan = plan_for(dir.path());
     let cancel = AtomicBool::new(false);
-    let trash = CancelsAt {
-        trash: FakeTrash::new(journal.path()),
-        at: 4,
-        trashed: Cell::new(0),
-        cancel: &cancel,
-    };
+    let trash = CancelsAt::new(journal.path(), 4, &cancel);
 
     let mut reports = Vec::new();
     let summary = core::run_with_progress(
@@ -301,12 +317,7 @@ fn a_cancelled_plan_moves_files_back_and_removes_the_folder_it_made() {
     )
     .unwrap();
     let cancel = AtomicBool::new(false);
-    let trash = CancelsAt {
-        trash: FakeTrash::new(journal.path()),
-        at: 1,
-        trashed: Cell::new(0),
-        cancel: &cancel,
-    };
+    let trash = CancelsAt::new(journal.path(), 1, &cancel);
 
     let summary = core::run_with_progress(
         &plan,
@@ -347,12 +358,7 @@ fn a_cancelled_folder_trash_now_puts_back_every_file_already_trashed() {
     };
     let plan = build_suggested_folders_plan(&scan, &[folder]).unwrap();
     let cancel = AtomicBool::new(false);
-    let trash = CancelsAt {
-        trash: FakeTrash::new(journal.path()),
-        at: 2,
-        trashed: Cell::new(0),
-        cancel: &cancel,
-    };
+    let trash = CancelsAt::new(journal.path(), 2, &cancel);
 
     let summary = core::run_with_progress(
         &plan,
@@ -1797,4 +1803,732 @@ fn a_duplicates_kept_copy_is_found_where_a_later_session_filed_it() {
             path: real_path(dir.path()).join("Notes").join(name)
         })
     );
+}
+
+#[test]
+fn redo_moves_an_undone_file_back_into_its_folder() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = talk_into_slides(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo(&id, journal.path()).unwrap();
+
+    let redone = redo_operations(&id, &all_ids(&plan), journal.path()).unwrap();
+
+    assert_eq!(redone.done.len(), 1, "{redone:?}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Slides/talk.pptx")).unwrap(),
+        "talk"
+    );
+    assert!(!dir.path().join("talk.pptx").exists());
+}
+
+#[test]
+fn redo_skips_a_move_whose_folder_was_removed_after_undo() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = talk_into_slides(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo(&id, journal.path()).unwrap();
+    fs::remove_dir_all(dir.path().join("Slides")).unwrap();
+
+    let redone = redo_operations(&id, &all_ids(&plan), journal.path()).unwrap();
+
+    assert!(redone.done.is_empty());
+    let note = redone.skipped[0].note.as_deref().unwrap();
+    assert!(note.contains("doesn't exist"), "{note}");
+    assert!(dir.path().join("talk.pptx").exists());
+    assert!(
+        !dir.path().join("Slides").exists(),
+        "Redo never makes the folder"
+    );
+}
+
+#[test]
+fn redo_skips_a_move_when_a_new_file_took_its_name_and_says_so() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = talk_into_slides(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo(&id, journal.path()).unwrap();
+    write(dir.path(), "Slides/talk.pptx", "someone else's");
+
+    let redone = redo_operations(&id, &all_ids(&plan), journal.path()).unwrap();
+
+    let skipped = &redone.skipped[0];
+    assert!(
+        skipped.note.as_deref().unwrap().contains("already exists"),
+        "{skipped:?}"
+    );
+    assert_eq!(skipped.note_kind, Some(NoteKind::NameTaken));
+    assert_eq!(
+        fs::read_to_string(dir.path().join("Slides/talk.pptx")).unwrap(),
+        "someone else's"
+    );
+}
+
+fn lecture_into_cs101(root: &Path) -> Plan {
+    write(root, "lecture.pdf", "lecture");
+    folder_plan(root, "CS101", FolderChoice::CreateHere, &["lecture.pdf"])
+}
+
+#[test]
+fn redo_makes_an_undone_folder_again() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = lecture_into_cs101(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo(&id, journal.path()).unwrap();
+    assert!(!dir.path().join("CS101").exists());
+
+    let redone = redo_operations(&id, &all_ids(&plan), journal.path()).unwrap();
+
+    assert_eq!(redone.done.len(), 2, "{redone:?}");
+    assert!(dir.path().join("CS101/lecture.pdf").exists());
+}
+
+#[test]
+fn redo_skips_a_folder_someone_already_made_again() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = lecture_into_cs101(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo(&id, journal.path()).unwrap();
+    fs::create_dir(dir.path().join("CS101")).unwrap();
+
+    let redone = redo_operations(&id, &all_ids(&plan), journal.path()).unwrap();
+
+    assert_eq!(redone.skipped.len(), 1, "{redone:?}");
+    assert_eq!(redone.skipped[0].kind, OperationKind::CreateFolder);
+    assert!(redone.skipped[0]
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("already exists"));
+    assert_eq!(redone.done.len(), 1, "the file still goes into it");
+    assert!(dir.path().join("CS101/lecture.pdf").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_that_cant_be_made_is_failed_not_skipped() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    write(dir.path(), "talk.pptx", "talk");
+    write(dir.path(), "invoice.pdf", "invoice");
+    write(dir.path(), "inbox/other.txt", "other");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+    let folder = |name: &str, choice, file: &str| SuggestedFolderChoice {
+        under: Vec::new(),
+        name: name.to_string(),
+        choice,
+        files: vec![(scan.root.join(file), FileChoice::InFolder)],
+    };
+    let inbox = FolderChoice::CreateIn {
+        folder: scan.root.join("inbox"),
+    };
+    let plan = build_suggested_folders_plan(
+        &scan,
+        &[
+            folder("sorted", inbox, "talk.pptx"),
+            // Done, so the Run keeps a Session to read the Failed state from.
+            folder("Bills", FolderChoice::CreateHere, "invoice.pdf"),
+        ],
+    )
+    .unwrap();
+    let Some(_read_only) = common::ReadOnly::make(&dir.path().join("inbox")) else {
+        return;
+    };
+
+    let summary = run(&plan, &all_ids(&plan), journal.path()).unwrap();
+
+    assert_eq!(summary.failed.len(), 1, "{summary:?}");
+    assert_eq!(summary.failed[0].kind, OperationKind::CreateFolder);
+    assert!(summary.failed[0]
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("Couldn't create"));
+    let id = summary.session_id.unwrap();
+    assert!(states(journal.path(), dir.path(), &id)
+        .contains(&("inbox/sorted".to_string(), OperationState::Failed)));
+}
+
+/// `old` holds only a copy and OS metadata, so the Plan trashes it once the
+/// copy has left.
+fn a_run_that_trashes_old_after_its_copy(root: &Path, journal: &Path) -> String {
+    set_modified(&write(root, "keep.txt", "same contents"), 3_000);
+    set_modified(&write(root, "old/copy.txt", "same contents"), 1_000);
+    write(root, "old/.DS_Store", "trashed metadata");
+    let plan = plan_for(root);
+    assert!(plan
+        .operations
+        .iter()
+        .any(|op| op.reason == Reason::EmptiedFolder));
+    let every: Vec<String> = plan.operations.iter().map(|op| op.id.clone()).collect();
+    let summary = run(&plan, &every, journal).unwrap();
+    assert_eq!(summary.done.len(), 2, "{summary:?}");
+    summary.session_id.unwrap()
+}
+
+#[test]
+fn undoing_a_trashed_folder_made_again_since_merges_it_into_the_remade_folder() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let id = a_run_that_trashes_old_after_its_copy(dir.path(), journal.path());
+    let trashed = landed(journal.path(), &id, "old");
+    write(dir.path(), "old/new.zip", "downloaded since");
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    assert_eq!(undone.done.len(), 2, "{undone:?}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("old/.DS_Store")).unwrap(),
+        "trashed metadata"
+    );
+    assert!(dir.path().join("old/copy.txt").exists());
+    assert!(dir.path().join("old/new.zip").exists());
+    assert!(!trashed.exists(), "nothing is left in the Trash");
+}
+
+#[test]
+fn undoing_a_folder_keeps_items_whose_names_are_taken_and_says_which() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let id = a_run_that_trashes_old_after_its_copy(dir.path(), journal.path());
+    let trashed = landed(journal.path(), &id, "old");
+    write(dir.path(), "old/.DS_Store", "the remade folder's own");
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    assert_eq!(undone.skipped.len(), 1, "{undone:?}");
+    let skipped = &undone.skipped[0];
+    let note = skipped.note.as_deref().unwrap();
+    assert!(note.contains(".DS_Store already exists"), "{note}");
+    assert_eq!(skipped.note_kind, Some(NoteKind::NameTaken));
+    assert_eq!(
+        fs::read_to_string(trashed.join(".DS_Store")).unwrap(),
+        "trashed metadata"
+    );
+}
+
+#[test]
+fn undoing_a_folder_from_the_system_trash_into_a_remade_folder_forgets_its_trash_record() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let id = a_run_that_trashes_old_after_its_copy(dir.path(), journal.path());
+    let trashed = landed(journal.path(), &id, "old");
+    write(dir.path(), "old/new.zip", "downloaded since");
+    let trash = FakeTrash::new(journal.path());
+
+    core::undo(&id, journal.path(), &trash).unwrap();
+
+    assert_eq!(*trash.forgotten.borrow(), vec![trashed]);
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_that_cant_move_back_leaves_the_file_and_says_where() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    write(dir.path(), "inbox/talk.pptx", "talk");
+    write(dir.path(), "inbox/other.txt", "other");
+    write(dir.path(), "Slides/other.txt", "other");
+    let slides = FolderChoice::AddTo {
+        folder: real_path(&dir.path().join("Slides")),
+    };
+    let plan = folder_plan(dir.path(), "Slides", slides, &["inbox/talk.pptx"]);
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    let moved = real_path(&dir.path().join("Slides/talk.pptx"));
+    let Some(_read_only) = common::ReadOnly::make(&dir.path().join("inbox")) else {
+        return;
+    };
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    let skipped = &undone.skipped[0];
+    let note = skipped.note.as_deref().unwrap();
+    assert!(
+        note.contains(&format!("was left at {}", moved.display())),
+        "{note}"
+    );
+    assert_eq!(skipped.note_kind, None, "nothing took its name");
+    assert!(moved.exists());
+}
+
+#[test]
+fn undo_is_refused_while_a_nested_scan_root_holding_its_files_is_busy() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    let _nested = lock_scan_root(journal.path(), &dir.path().join("a")).unwrap();
+
+    let refused = undo(&id, journal.path());
+
+    let Err(SessionError::ScanRootBusy(busy)) = refused else {
+        panic!("expected the busy error, got {refused:?}");
+    };
+    assert_eq!(busy, real_path(&dir.path().join("a")));
+    assert!(!dir.path().join("a/copy.txt").exists());
+    assert!(!dir.path().join("b/c/copy.txt").exists());
+}
+
+#[test]
+fn undo_of_a_made_folder_that_is_already_gone_counts_as_done() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = lecture_into_cs101(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo_operations(&id, &[id_of(&plan, "lecture.pdf")], journal.path()).unwrap();
+    fs::remove_dir(dir.path().join("CS101")).unwrap();
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    assert_eq!(undone.done.len(), 1, "{undone:?}");
+    assert_eq!(undone.done[0].kind, OperationKind::CreateFolder);
+    assert_eq!(
+        all_sessions(journal.path())[0].status,
+        SessionStatus::Undone
+    );
+}
+
+#[test]
+fn undo_leaves_a_made_folder_that_now_holds_a_new_file() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = lecture_into_cs101(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    write(dir.path(), "CS101/notes.txt", "written since");
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    assert_eq!(undone.done.len(), 1, "the file goes back: {undone:?}");
+    assert_eq!(undone.skipped.len(), 1);
+    assert_eq!(undone.skipped[0].kind, OperationKind::CreateFolder);
+    assert!(undone.skipped[0]
+        .note
+        .as_deref()
+        .unwrap()
+        .contains("isn't empty"));
+    assert!(dir.path().join("CS101/notes.txt").exists());
+    assert!(dir.path().join("lecture.pdf").exists());
+}
+
+#[test]
+fn a_trash_that_refuses_but_takes_the_file_anyway_is_unrecoverable() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let mut trash = FakeTrash::new(journal.path());
+    trash
+        .takes_but_refuses
+        .push(op_at(&plan, "a/copy.txt").source.clone());
+
+    let summary = core::run(&plan, &all_ids(&plan), journal.path(), &trash).unwrap();
+
+    assert_eq!(summary.unrecoverable.len(), 1, "{summary:?}");
+    let note = summary.unrecoverable[0].note.as_deref().unwrap();
+    assert!(note.contains("by hand"), "{note}");
+    let id = summary.session_id.unwrap();
+    assert_eq!(
+        states(journal.path(), dir.path(), &id)[0],
+        ("a/copy.txt".to_string(), OperationState::Unrecoverable)
+    );
+}
+
+#[test]
+fn a_file_replaced_by_a_folder_since_the_scan_is_skipped_as_changed() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let copy = dir.path().join("a/copy.txt");
+    fs::remove_file(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+
+    let summary = run(&plan, &[id_of(&plan, "a/copy.txt")], journal.path()).unwrap();
+
+    let skipped = &summary.skipped[0];
+    let note = skipped.note.as_deref().unwrap();
+    assert!(note.contains("replaced by something else"), "{note}");
+    assert_eq!(skipped.note_kind, Some(NoteKind::Changed));
+    assert!(copy.is_dir());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_replaced_by_a_symlink_since_the_scan_is_skipped() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let copy = dir.path().join("a/copy.txt");
+    fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("keep.txt"), &copy).unwrap();
+
+    let summary = run(&plan, &[id_of(&plan, "a/copy.txt")], journal.path()).unwrap();
+
+    let note = summary.skipped[0].note.as_deref().unwrap();
+    assert!(note.contains("replaced by something else"), "{note}");
+    assert!(fs::symlink_metadata(&copy).unwrap().is_symlink());
+    assert!(dir.path().join("keep.txt").exists());
+}
+
+#[test]
+fn a_package_that_grew_since_the_scan_is_skipped() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    write(dir.path(), "Tool.app/Contents/Info.plist", "plist");
+    let plan = folder_plan(dir.path(), "Apps", FolderChoice::CreateHere, &["Tool.app"]);
+    write(dir.path(), "Tool.app/Contents/Resources/new.txt", "more");
+
+    let summary = run(&plan, &all_ids(&plan), journal.path()).unwrap();
+
+    assert_eq!(summary.skipped.len(), 1, "{summary:?}");
+    assert_eq!(summary.skipped[0].kind, OperationKind::Move);
+    let note = summary.skipped[0].note.as_deref().unwrap();
+    assert!(note.contains("size changed"), "{note}");
+    assert!(dir
+        .path()
+        .join("Tool.app/Contents/Resources/new.txt")
+        .exists());
+}
+
+fn plan_trashing_emptied_old(root: &Path) -> (Plan, String) {
+    plan_trashing_emptied(root, "old")
+}
+
+/// `folder` holds only an older copy of `keep.txt`, so moving it out empties it.
+fn plan_trashing_emptied(root: &Path, folder: &str) -> (Plan, String) {
+    set_modified(&write(root, "keep.txt", "same contents"), 3_000);
+    set_modified(
+        &write(root, &format!("{folder}/copy.txt"), "same contents"),
+        1_000,
+    );
+    let plan = plan_for(root);
+    let folder = plan
+        .operations
+        .iter()
+        .find(|op| op.reason == Reason::EmptiedFolder)
+        .unwrap()
+        .id
+        .clone();
+    (plan, folder)
+}
+
+#[test]
+fn an_emptied_folder_that_became_a_file_is_skipped() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let (plan, folder) = plan_trashing_emptied_old(dir.path());
+    fs::remove_dir_all(dir.path().join("old")).unwrap();
+    write(dir.path(), "old", "a file now");
+
+    let summary = run(&plan, &[folder], journal.path()).unwrap();
+
+    let skipped = &summary.skipped[0];
+    let note = skipped.note.as_deref().unwrap();
+    assert!(note.contains("replaced by something else"), "{note}");
+    assert_eq!(skipped.note_kind, Some(NoteKind::Changed));
+    assert!(dir.path().join("old").is_file());
+}
+
+#[test]
+fn an_emptied_folder_that_was_removed_is_skipped() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let (plan, folder) = plan_trashing_emptied_old(dir.path());
+    fs::remove_dir_all(dir.path().join("old")).unwrap();
+
+    let summary = run(&plan, &[folder], journal.path()).unwrap();
+
+    let skipped = &summary.skipped[0];
+    let note = skipped.note.as_deref().unwrap();
+    assert!(note.contains("no longer exists"), "{note}");
+    assert_eq!(skipped.note_kind, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_move_into_a_read_only_folder_fails_with_the_os_reason() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = talk_into_slides(dir.path());
+    let Some(_read_only) = common::ReadOnly::make(&dir.path().join("Slides")) else {
+        return;
+    };
+
+    let summary = run(&plan, &all_ids(&plan), journal.path()).unwrap();
+
+    assert_eq!(summary.failed.len(), 1, "{summary:?}");
+    let note = summary.failed[0].note.as_deref().unwrap();
+    assert!(note.contains("Couldn't move it to"), "{note}");
+    assert!(note.contains("os error"), "{note}");
+    assert!(dir.path().join("talk.pptx").exists());
+}
+
+#[test]
+fn stopping_a_run_keeps_the_session_when_a_file_cant_be_put_back() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let cancel = AtomicBool::new(false);
+    let trash = CancelsAt {
+        fills_its_place: true,
+        ..CancelsAt::new(journal.path(), 1, &cancel)
+    };
+
+    let summary = core::run_with_progress(
+        &plan,
+        &all_ids(&plan),
+        journal.path(),
+        &trash,
+        &cancel,
+        |_| {},
+    )
+    .unwrap();
+
+    assert!(summary.cancelled);
+    assert_eq!(summary.skipped.len(), 1, "{summary:?}");
+    assert_eq!(summary.skipped[0].note_kind, Some(NoteKind::NameTaken));
+    let id = summary.session_id.expect("the Session is kept");
+    assert_eq!(all_sessions(journal.path())[0].id, id);
+}
+
+#[test]
+fn a_crash_while_a_run_makes_a_folder_counts_it_as_made_when_it_exists() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = lecture_into_cs101(dir.path());
+    let id = run(&plan, &[id_of(&plan, "CS101")], journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    drop_outcomes(journal.path(), &id);
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    assert_eq!(undone.done.len(), 1, "{undone:?}");
+    assert!(!dir.path().join("CS101").exists());
+}
+
+#[test]
+fn a_crash_while_an_undo_removes_a_made_folder_counts_it_as_removed_when_it_is_gone() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = lecture_into_cs101(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo_operations(&id, &[id_of(&plan, "lecture.pdf")], journal.path()).unwrap();
+    // Undo removed the folder, then the app crashed before journaling it.
+    fs::remove_dir(dir.path().join("CS101")).unwrap();
+    append_record(
+        journal.path(),
+        &id,
+        serde_json::json!({ "record": "intent", "operationId": id_of(&plan, "CS101"), "phase": "undo" }),
+    );
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    assert!(
+        undone.done.is_empty() && undone.skipped.is_empty(),
+        "{undone:?}"
+    );
+    assert_eq!(
+        all_sessions(journal.path())[0].status,
+        SessionStatus::Undone
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_in_a_folder_that_cant_be_opened_is_skipped_as_unreadable() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let Some(_closed) = common::ReadOnly::closed(&dir.path().join("a")) else {
+        return;
+    };
+
+    let summary = run(&plan, &[id_of(&plan, "a/copy.txt")], journal.path()).unwrap();
+
+    assert_eq!(summary.skipped.len(), 1, "{summary:?}");
+    let note = summary.skipped[0].note.as_deref().unwrap();
+    assert!(note.contains("couldn't be read"), "{note}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_emptied_folder_inside_a_folder_that_cant_be_opened_is_skipped_as_unreadable() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    write(dir.path(), "outer/notes.txt", "not a copy");
+    let (plan, folder) = plan_trashing_emptied(dir.path(), "outer/old");
+    let Some(_closed) = common::ReadOnly::closed(&dir.path().join("outer")) else {
+        return;
+    };
+
+    let summary = run(&plan, &[folder], journal.path()).unwrap();
+
+    let note = summary.skipped[0].note.as_deref().unwrap();
+    assert!(note.contains("couldn't be read"), "{note}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_emptied_folder_that_cant_be_looked_into_is_skipped_as_unreadable() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let (plan, folder) = plan_trashing_emptied_old(dir.path());
+    let Some(_closed) = common::ReadOnly::closed(&dir.path().join("old")) else {
+        return;
+    };
+
+    let summary = run(&plan, &[folder], journal.path()).unwrap();
+
+    let note = summary.skipped[0].note.as_deref().unwrap();
+    assert!(note.contains("couldn't be read"), "{note}");
+}
+
+#[cfg(unix)]
+#[test]
+fn undo_of_a_made_folder_it_isnt_allowed_to_remove_is_skipped_with_the_os_reason() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let plan = lecture_into_cs101(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo_operations(&id, &[id_of(&plan, "lecture.pdf")], journal.path()).unwrap();
+    let Some(_read_only) = common::ReadOnly::make(dir.path()) else {
+        return;
+    };
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    assert_eq!(undone.skipped.len(), 1, "{undone:?}");
+    let note = undone.skipped[0].note.as_deref().unwrap();
+    assert!(note.contains("Couldn't remove it"), "{note}");
+    assert!(dir.path().join("CS101").is_dir());
+}
+
+#[test]
+fn undoing_a_trashed_folder_merges_its_subfolders_into_ones_made_again_since() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    write(dir.path(), "old/sub/.DS_Store", "trashed metadata");
+    let id = a_run_that_trashes_old_after_its_copy(dir.path(), journal.path());
+    write(dir.path(), "old/sub/new.zip", "downloaded since");
+
+    let undone = undo(&id, journal.path()).unwrap();
+
+    assert_eq!(undone.done.len(), 2, "{undone:?}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("old/sub/.DS_Store")).unwrap(),
+        "trashed metadata"
+    );
+    assert!(dir.path().join("old/sub/new.zip").exists());
+}
+
+/// Only an old Journal can hold a done Trash with no landing recorded.
+#[test]
+fn undo_passes_over_a_newer_trash_whose_landing_was_never_recorded() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let before = snapshot(dir.path());
+    let plan = plan_for(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    let newer = "2999-01-01_00-00-00-000Z";
+    let lines = [
+        serde_json::json!({ "id": newer, "scanRoot": real_path(dir.path()), "startedAt": 0 }),
+        serde_json::json!({
+            "record": "operation", "operationId": "op", "kind": "trash",
+            "source": real_path(dir.path()).join("gone.txt"),
+            "planned": { "size": 1, "modified": 0, "isPackage": false },
+        }),
+        serde_json::json!({ "record": "outcome", "operationId": "op", "phase": "run", "outcome": "done", "reason": null }),
+        serde_json::json!({ "record": "finished" }),
+    ];
+    let text: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    write(journal.path(), &format!("{newer}.jsonl"), &text);
+
+    undo(&id, journal.path()).unwrap();
+
+    assert_eq!(snapshot(dir.path()), before);
+}
+
+#[test]
+fn an_outcome_for_an_operation_the_journal_never_listed_is_ignored() {
+    let dir = messy_folder();
+    let journal = journal_dir();
+    let plan = plan_for(dir.path());
+    let id = run(&plan, &all_ids(&plan), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    let before = states(journal.path(), dir.path(), &id);
+
+    append_record(
+        journal.path(),
+        &id,
+        serde_json::json!({ "record": "outcome", "operationId": "nobody", "phase": "undo", "outcome": "done", "reason": null }),
+    );
+
+    assert_eq!(states(journal.path(), dir.path(), &id), before);
+}
+
+#[test]
+fn forgetting_all_files_is_refused_while_a_session_runs() {
+    let dir = messy_folder();
+    let data = journal_dir();
+    let journal = data.path().join("sessions");
+    let plan = plan_for(dir.path());
+    run(&plan, &all_ids(&plan), &journal).unwrap();
+    let settings = data.path().join("settings.json");
+    record_recent_scan_root(&settings, dir.path()).unwrap();
+    let _running = lock_scan_root(&journal, dir.path()).unwrap();
+
+    let refused = forget_all_files(
+        &FileRecords {
+            journal_dir: &journal,
+            settings: &settings,
+        },
+        || panic!("the cards must stay"),
+    );
+
+    assert!(matches!(refused, Err(SessionError::Busy)), "{refused:?}");
+    assert_eq!(all_sessions(&journal).len(), 1);
+    assert_eq!(recent_scan_roots(&settings).len(), 1);
 }
