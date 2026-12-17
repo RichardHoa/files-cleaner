@@ -121,3 +121,62 @@ impl Chat {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(topic: &str, kind: &str, summary: &str) -> Card {
+        Card {
+            topic: topic.to_string(),
+            kind: kind.to_string(),
+            summary: summary.to_string(),
+        }
+    }
+
+    #[test]
+    fn a_reply_is_read_as_a_card_or_as_an_empty_one_without_failing() {
+        let full = card("Linear Algebra", "lecture notes", "Eigenvalues.");
+        let rows = [
+            (
+                "well formed",
+                r#"{"topic":"Linear Algebra","type":"lecture notes","summary":"Eigenvalues."}"#,
+                full.clone(),
+            ),
+            (
+                "prose and a code fence around it",
+                "Sure! ```json\n{\"topic\": \"Linear Algebra\", \"type\": \"lecture notes\", \"summary\": \"Eigenvalues.\"}\n``` Hope this helps.",
+                full,
+            ),
+            (
+                "padded fields",
+                r#"{"topic":"  Bánh mì  ","type":" recipe ","summary":""}"#,
+                card("Bánh mì", "recipe", ""),
+            ),
+            (
+                "missing fields",
+                r#"{"topic":"IELTS"}"#,
+                card("IELTS", "", ""),
+            ),
+            (
+                "fields of the wrong type",
+                r#"{"topic":5,"type":null,"summary":["x"]}"#,
+                Card::default(),
+            ),
+            ("empty", "", Card::default()),
+            ("garbage", "I can't tell what this file is.", Card::default()),
+            ("braces the wrong way round", "} oops {", Card::default()),
+            ("braces around no JSON", "{not json}", Card::default()),
+            ("cut off by the token limit", r#"{"topic":"Linear Alg"#, Card::default()),
+            (
+                "two objects",
+                r#"{"topic":"A"} or {"topic":"B"}"#,
+                Card::default(),
+            ),
+            ("a JSON array", r#"[{"topic":"A"}]"#, card("A", "", "")),
+        ];
+        for (case, reply, expected) in rows {
+            assert_eq!(parse_card(reply), expected, "{case}");
+        }
+    }
+}

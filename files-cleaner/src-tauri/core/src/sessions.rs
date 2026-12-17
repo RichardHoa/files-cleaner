@@ -274,3 +274,48 @@ pub fn delete_all_sessions(journal_dir: &Path) -> Result<usize, SessionError> {
     let _lock = lock_sessions(journal_dir)?;
     Ok(journal::remove_all_sessions(journal_dir)?)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn operation(state: OperationState, in_system_trash: bool) -> SessionOperation {
+        SessionOperation {
+            id: "op".into(),
+            kind: OperationKind::Move,
+            source: PathBuf::from("/root/a.txt"),
+            destination: Some(PathBuf::from("/root/Notes/a.txt")),
+            in_system_trash,
+            relative_path: vec!["a.txt".into()],
+            size: 1,
+            state,
+            reason: None,
+            note: None,
+            kept_copy: None,
+        }
+    }
+
+    #[test]
+    fn where_now_is_the_destination_when_done_nothing_in_the_trash_and_the_source_otherwise() {
+        let source = Some(Path::new("/root/a.txt"));
+        let destination = Some(Path::new("/root/Notes/a.txt"));
+        let rows = [
+            (OperationState::Done, false, destination),
+            (OperationState::Done, true, None),
+            (OperationState::Unrecoverable, false, None),
+            (OperationState::Unrecoverable, true, None),
+            (OperationState::Undone, true, source),
+            (OperationState::Skipped, false, source),
+            (OperationState::Failed, false, source),
+            (OperationState::Started, false, source),
+        ];
+        for (state, in_system_trash, expected) in rows {
+            let op = operation(state, in_system_trash);
+            assert_eq!(
+                op.where_now(),
+                expected,
+                "{state:?}, in the System Trash: {in_system_trash}"
+            );
+        }
+    }
+}

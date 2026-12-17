@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -98,7 +99,10 @@ pub fn drop_outcomes(journal: &Path, id: &str) {
 pub struct FakeTrash {
     folder: PathBuf,
     pub refuses: Vec<PathBuf>,
+    /// Taken all the same, as a Trash may report an error after the item left.
+    pub takes_but_refuses: Vec<PathBuf>,
     pub blocks: Vec<PathBuf>,
+    pub forgotten: RefCell<Vec<PathBuf>>,
 }
 
 impl FakeTrash {
@@ -106,7 +110,9 @@ impl FakeTrash {
         FakeTrash {
             folder: journal.join("fake-trash"),
             refuses: Vec::new(),
+            takes_but_refuses: Vec::new(),
             blocks: Vec::new(),
+            forgotten: RefCell::new(Vec::new()),
         }
     }
 }
@@ -130,6 +136,9 @@ impl OsTrash for FakeTrash {
             .find(|landed| !landed.exists())
             .unwrap();
         fs::rename(path, &landed).map_err(|e| e.to_string())?;
+        if self.takes_but_refuses.iter().any(|taken| taken == path) {
+            return Err("The fake Trash failed after taking it".to_string());
+        }
         Ok(landed)
     }
 
@@ -139,6 +148,46 @@ impl OsTrash for FakeTrash {
         }
         fs::create_dir_all(to.parent().unwrap()).unwrap();
         fs::rename(landed, to).map_err(|e| e.to_string())
+    }
+
+    fn forget(&self, landed: &Path) {
+        self.forgotten.borrow_mut().push(landed.to_path_buf());
+    }
+}
+
+/// Undone on drop, so the temp folder can be deleted. `None` when running as
+/// root, which permissions don't stop.
+#[cfg(unix)]
+pub struct ReadOnly(PathBuf);
+
+#[cfg(unix)]
+impl ReadOnly {
+    pub fn make(folder: &Path) -> Option<ReadOnly> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let read_only = ReadOnly(folder.to_path_buf());
+        let probe = folder.join(".write-probe");
+        if fs::write(&probe, "").is_ok() {
+            let _ = fs::remove_file(probe);
+            return None;
+        }
+        Some(read_only)
+    }
+
+    /// No permissions at all, so it can't even be looked into.
+    pub fn closed(folder: &Path) -> Option<ReadOnly> {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o000)).unwrap();
+        let closed = ReadOnly(folder.to_path_buf());
+        fs::read_dir(folder).is_err().then_some(closed)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
     }
 }
 

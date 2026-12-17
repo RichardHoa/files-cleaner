@@ -68,7 +68,7 @@ pub fn matching_folder<'a>(kind: &str, folder_names: &'a [String]) -> Option<&'a
 
 #[cfg(test)]
 mod tests {
-    use super::KINDS;
+    use super::*;
 
     fn quoted(text: &str) -> Vec<&str> {
         text.split('"').skip(1).step_by(2).collect()
@@ -86,5 +86,55 @@ mod tests {
         let screen = include_str!("../../../src/screens/rules/rules.js");
         let list = screen.split("export const KINDS = [").nth(1).unwrap();
         assert_eq!(quoted(&list[..list.find("];").unwrap()]), KINDS);
+    }
+
+    #[test]
+    fn an_extension_gives_its_kind_and_an_unknown_one_gives_other() {
+        let rows = [
+            ("pdf", "Documents"),
+            ("xlsx", "Spreadsheets"),
+            ("key", "Presentations"),
+            ("heic", "Images"),
+            ("mkv", "Videos"),
+            ("opus", "Audio"),
+            ("dmg", "Installers"),
+            ("7z", "Archives"),
+            ("epub", "Books"),
+            ("woff2", "Fonts"),
+            ("svelte", "Code"),
+            ("ics", "Calendar and contacts"),
+            ("xyz", "Other"),
+            ("", "Other"),
+            // Callers lowercase the extension first.
+            ("PDF", "Other"),
+        ];
+        for (ext, expected) in rows {
+            assert_eq!(kind(ext), expected, "{ext:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_matches_a_kind_by_any_word_of_its_name_in_any_case_or_number() {
+        let rows: &[(&str, &[&str], Option<&str>)] = &[
+            ("Images", &["Images"], Some("Images")),
+            ("Images", &["IMAGES"], Some("IMAGES")),
+            ("Images", &["Image"], Some("Image")),
+            ("Images", &["My images"], Some("My images")),
+            ("Images", &["Photos", "images-2024"], Some("images-2024")),
+            ("Images", &["Image", "Images"], Some("Image")),
+            ("Images", &["Imagery"], None),
+            ("Images", &[], None),
+            ("Other", &["Others"], Some("Others")),
+            ("Other", &["Mother"], None),
+            ("Audio", &["audios"], Some("audios")),
+        ];
+        for (kind, folders, expected) in rows {
+            let folders: Vec<String> = folders.iter().map(|f| f.to_string()).collect();
+            assert_eq!(
+                matching_folder(kind, &folders),
+                *expected,
+                "{kind} in {folders:?}"
+            );
+        }
     }
 }

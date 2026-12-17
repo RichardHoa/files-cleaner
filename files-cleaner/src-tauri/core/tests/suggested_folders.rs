@@ -1,13 +1,14 @@
 mod common;
 
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
 use common::{
     build_review_plan, build_suggested_folders_plan, empty_config, real_path, scan_root, write,
 };
 use files_cleaner_core::{
-    duplicate_groups, scan, DuplicateChoice, FileChoice, FolderChoice, OperationKind, Reason,
-    SuggestedFolderChoice,
+    duplicate_groups, scan, DuplicateChoice, FileChoice, FolderChoice, OperationKind, Plan, Reason,
+    SuggestedFolderChoice, SuggestedFolderError,
 };
 
 #[test]
@@ -235,6 +236,213 @@ fn a_file_keeps_the_subfolders_it_was_merged_with_and_the_rest_land_directly_in_
             (OperationKind::Move, "Work/2023/scan.pdf".to_string()),
             (OperationKind::Move, "Work/notes.txt".to_string()),
             (OperationKind::Trash, "".to_string()),
+        ]
+    );
+}
+
+fn create_here(name: &str, files: &[&Path]) -> SuggestedFolderChoice {
+    SuggestedFolderChoice {
+        under: Vec::new(),
+        name: name.to_string(),
+        choice: FolderChoice::CreateHere,
+        files: files
+            .iter()
+            .map(|f| (real_path(f), FileChoice::InFolder))
+            .collect(),
+    }
+}
+
+fn kinds_and_destinations(plan: &Plan) -> Vec<(OperationKind, String)> {
+    plan.operations
+        .iter()
+        .map(|op| (op.kind, op.destination.join("/")))
+        .collect()
+}
+
+#[test]
+fn a_suggested_folder_with_no_name_is_refused_and_says_it_needs_one() {
+    let dir = scan_root();
+    let file = write(dir.path(), "report.pdf", "one");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    let err = build_suggested_folders_plan(&scan, &[create_here("  ", &[&file])]).unwrap_err();
+
+    assert_eq!(
+        err,
+        SuggestedFolderError::EmptyName {
+            name: "  ".to_string()
+        }
+    );
+    assert_eq!(err.to_string(), "A Suggested Folder needs a name.");
+}
+
+#[test]
+fn a_name_with_nothing_safe_left_is_refused_and_named_in_the_message() {
+    let dir = scan_root();
+    let file = write(dir.path(), "report.pdf", "one");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    let err =
+        build_suggested_folders_plan(&scan, &[create_here("Work/???", &[&file])]).unwrap_err();
+
+    assert!(
+        err.to_string().contains("\u{201c}Work/???\u{201d}"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_new_folder_whose_name_is_taken_gets_a_free_name() {
+    let dir = scan_root();
+    let file = write(dir.path(), "report.pdf", "one");
+    write(dir.path(), "cs101/old.pdf", "old");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    let plan = build_suggested_folders_plan(&scan, &[create_here("CS101", &[&file])]).unwrap();
+
+    assert_eq!(
+        kinds_and_destinations(&plan),
+        [
+            (OperationKind::CreateFolder, "CS101 (1)".to_string()),
+            (OperationKind::Move, "CS101 (1)/report.pdf".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn two_files_of_one_name_moved_into_one_folder_both_keep_a_name() {
+    let dir = scan_root();
+    let first = write(dir.path(), "A/notes.txt", "one");
+    let second = write(dir.path(), "B/notes.txt", "two");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    let plan =
+        build_suggested_folders_plan(&scan, &[create_here("Notes", &[&first, &second])]).unwrap();
+
+    let moved: Vec<String> = plan
+        .operations
+        .iter()
+        .filter(|op| op.kind == OperationKind::Move)
+        .map(|op| op.destination.join("/"))
+        .collect();
+    assert_eq!(moved, ["Notes/notes.txt", "Notes/notes (1).txt"]);
+}
+
+#[test]
+fn folders_nested_under_one_new_folder_make_it_once() {
+    let dir = scan_root();
+    let report = write(dir.path(), "report.pdf", "one");
+    let slides = write(dir.path(), "slides.pptx", "two");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    let plan = build_suggested_folders_plan(
+        &scan,
+        &[
+            create_here("Work/Reports", &[&report]),
+            create_here("work/Slides", &[&slides]),
+        ],
+    )
+    .unwrap();
+
+    assert_eq!(
+        kinds_and_destinations(&plan),
+        [
+            (OperationKind::CreateFolder, "Work".to_string()),
+            (OperationKind::CreateFolder, "Work/Reports".to_string()),
+            (OperationKind::CreateFolder, "Work/Slides".to_string()),
+            (OperationKind::Move, "Work/Reports/report.pdf".to_string()),
+            (OperationKind::Move, "Work/Slides/slides.pptx".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_folder_nested_under_one_that_already_exists_is_made_inside_it() {
+    let dir = scan_root();
+    let report = write(dir.path(), "report.pdf", "one");
+    write(dir.path(), "Work/old.pdf", "old");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    let plan =
+        build_suggested_folders_plan(&scan, &[create_here("WORK/Reports", &[&report])]).unwrap();
+
+    assert_eq!(
+        kinds_and_destinations(&plan),
+        [
+            (OperationKind::CreateFolder, "Work/Reports".to_string()),
+            (OperationKind::Move, "Work/Reports/report.pdf".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_file_taken_out_stays_and_one_marked_trash_is_trashed_for_the_folder() {
+    let dir = scan_root();
+    let kept = write(dir.path(), "report.pdf", "one");
+    let out = write(dir.path(), "personal.pdf", "two");
+    let junk = write(dir.path(), "junk.pdf", "three");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+    let folder = SuggestedFolderChoice {
+        under: Vec::new(),
+        name: "Work".to_string(),
+        choice: FolderChoice::CreateHere,
+        files: vec![
+            (real_path(&kept), FileChoice::InFolder),
+            (real_path(&out), FileChoice::TakeOut),
+            (real_path(&junk), FileChoice::Trash),
+        ],
+    };
+
+    let plan = build_suggested_folders_plan(&scan, &[folder]).unwrap();
+
+    let ops: Vec<(OperationKind, String, &Reason)> = plan
+        .operations
+        .iter()
+        .map(|op| (op.kind, op.relative_path.join("/"), &op.reason))
+        .collect();
+    let work = Reason::SuggestedFolder {
+        folder: "Work".to_string(),
+    };
+    assert_eq!(
+        ops,
+        [
+            (OperationKind::CreateFolder, "Work".to_string(), &work),
+            (OperationKind::Trash, "junk.pdf".to_string(), &work),
+            (OperationKind::Move, "report.pdf".to_string(), &work),
+        ]
+    );
+}
+
+#[test]
+fn a_copy_trashed_as_a_duplicate_is_left_out_of_its_folder() {
+    let dir = scan_root();
+    let kept = write(dir.path(), "report.pdf", "same");
+    let copy = write(dir.path(), "Old/report.pdf", "same");
+    let scan = scan(dir.path(), &empty_config(dir.path())).unwrap();
+    let duplicates = [DuplicateChoice {
+        kept: Some(real_path(&kept)),
+        trash: vec![real_path(&copy)],
+    }];
+
+    let plan = build_review_plan(
+        &scan,
+        &duplicates,
+        &[create_here("Reports", &[&kept, &copy])],
+    )
+    .unwrap();
+
+    let ops: Vec<(OperationKind, String)> = plan
+        .operations
+        .iter()
+        .map(|op| (op.kind, op.relative_path.join("/")))
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            (OperationKind::CreateFolder, "Reports".to_string()),
+            (OperationKind::Trash, "Old/report.pdf".to_string()),
+            (OperationKind::Move, "report.pdf".to_string()),
+            (OperationKind::Trash, "Old".to_string()),
         ]
     );
 }

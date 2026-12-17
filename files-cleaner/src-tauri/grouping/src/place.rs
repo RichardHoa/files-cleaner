@@ -122,3 +122,64 @@ pub fn label(choice: &Choice) -> String {
         choice.name.clone()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(name: &str, existing: bool) -> Choice {
+        Choice {
+            name: name.to_string(),
+            topics: Vec::new(),
+            files: Vec::new(),
+            existing,
+        }
+    }
+
+    #[test]
+    fn a_file_is_placed_only_when_the_reply_names_one_of_the_folders() {
+        let question = Question {
+            file_name: "notes.pdf".to_string(),
+            card: Card::default(),
+            folders: vec![
+                choice("Linear Algebra", true),
+                choice("IELTS", false),
+                choice("Recipes", true),
+                choice("Recipes", false),
+            ],
+        };
+        let rows = [
+            (
+                "the first folder, with its slash",
+                "Linear Algebra/",
+                Some(0),
+            ),
+            (
+                "the first folder, its slash dropped",
+                "Linear Algebra",
+                Some(0),
+            ),
+            ("another case", "ielts", Some(1)),
+            ("quoted, with a full stop", "\"IELTS\".", Some(1)),
+            ("in bold", "**IELTS**", Some(1)),
+            ("an existing folder", "Recipes/", Some(2)),
+            ("the last folder", "Recipes", Some(3)),
+            (
+                "a reason on the next line",
+                "Recipes\nIt is a recipe.",
+                Some(3),
+            ),
+            ("none", "none", None),
+            ("one past the end, as a number", "4", None),
+            ("the first folder, as a number", "0", None),
+            ("a folder not offered", "Cooking", None),
+            ("a number inside a sentence", "Folder 2 fits best.", None),
+            ("a name inside a sentence", "I would put it in IELTS.", None),
+            ("empty", "", None),
+            ("only punctuation", "\"*.\"", None),
+        ];
+        for (case, reply, expected) in rows {
+            assert_eq!(parse(reply, &question), expected, "{case}");
+        }
+    }
+}

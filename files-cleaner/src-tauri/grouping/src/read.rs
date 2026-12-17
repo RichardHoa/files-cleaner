@@ -559,15 +559,214 @@ fn decode_entities(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
+
+    const CORRUPT_ZIP: &[u8] = b"PK\x03\x04 not really a zip";
 
     #[test]
     fn html_is_read_as_its_text_only() {
-        let html = "<!doctype html><html><head><meta charset=utf8><style>body{color:#141413}</style>\
-            <title>Bias Test</title><script>let a = 1 < 2;</script></head><body><!-- note -->\
-            <h1>Shuffle&nbsp;Kinds</h1><p>Caf&#233; &amp; <b>bias</b> results</p><svg><text>x</text></svg></body></html>";
-        assert_eq!(
-            collapse_whitespace(&strip_html(html)),
-            "Bias Test\nShuffle Kinds\nCafé & bias results"
-        );
+        let rows = [
+            (
+                "a whole page",
+                "<!doctype html><html><head><meta charset=utf8><style>body{color:#141413}</style>\
+                 <title>Bias Test</title><script>let a = 1 < 2;</script></head><body><!-- note -->\
+                 <h1>Shuffle&nbsp;Kinds</h1><p>Caf&#233; &amp; <b>bias</b> results</p><svg><text>x</text></svg></body></html>",
+                "Bias Test\nShuffle Kinds\nCafé & bias results",
+            ),
+            ("tags in capitals", "<SCRIPT>alert(1)</SCRIPT><P>Hi</P>", "Hi"),
+            ("a style before a paragraph", "<style>p{}</style><p>Hi</p>", "Hi"),
+            ("blocks on their own lines", "one<br>two<div>three</div>", "one\ntwo\nthree"),
+            ("non-ASCII text", "<p>Café</p><div>bánh mì</div>", "Café\nbánh mì"),
+            ("a script never closed", "Hi<script>let a = 1;", "Hi"),
+            ("a comment never closed", "Hi<!-- note", "Hi"),
+            ("a tag never closed", "Hi <b", "Hi"),
+            ("a closing tag alone", "</script>after", "after"),
+            ("no markup", "plain text", "plain text"),
+            ("empty", "", ""),
+        ];
+        for (case, html, expected) in rows {
+            assert_eq!(collapse_whitespace(&strip_html(html)), expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn entities_are_decoded_and_broken_ones_kept_as_written() {
+        let rows = [
+            ("a & b", "a & b"),
+            ("a &amp; b", "a & b"),
+            ("&lt;b&gt; &quot;x&quot; &apos;y&apos;", "<b> \"x\" 'y'"),
+            ("Caf&#233;", "Café"),
+            ("Caf&#x00E9;", "Café"),
+            ("Caf&#X00e9;", "Café"),
+            ("bánh&nbsp;mì", "bánh mì"),
+            ("&bogus;", "&bogus;"),
+            ("AT&T", "AT&T"),
+            ("&amp", "&amp"),
+            ("&;", "&;"),
+            ("&#xZZ;", "&#xZZ;"),
+            ("&#1114112;", "&#1114112;"),
+            ("&#xD800;", "&#xD800;"),
+            ("& much later;", "& much later;"),
+            ("&amp;amp;", "&amp;"),
+            ("", ""),
+        ];
+        for (text, expected) in rows {
+            assert_eq!(decode_entities(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn office_xml_is_read_as_its_text_with_runs_joined() {
+        let rows = [
+            (
+                "runs split inside a word",
+                "<w:p><w:r><w:t>Lin</w:t></w:r><w:r><w:t>ear</w:t></w:r></w:p><w:p><w:r><w:t>Algebra</w:t></w:r></w:p>",
+                "Linear Algebra",
+            ),
+            ("a tab", "<w:t>x</w:t><w:tab/><w:t>y</w:t>", "x y"),
+            ("an entity", "<a:t>R&amp;D</a:t>", "R&D"),
+            ("a tag never closed", "<w:t>cut</w:t><w:t", "cut"),
+            ("empty", "", ""),
+        ];
+        for (case, xml, expected) in rows {
+            let mut out = String::new();
+            strip_xml(xml, &mut out);
+            assert_eq!(out.trim(), expected, "{case}");
+        }
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &str)]) {
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, text) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// `None` writes a corrupt zip.
+    type Entries<'a> = Option<&'a [(&'a str, &'a str)]>;
+
+    fn slide(text: &str) -> String {
+        format!("<p:sld><a:p><a:r><a:t>{text}</a:t></a:r></a:p></p:sld>")
+    }
+
+    #[test]
+    fn an_office_file_gives_its_text_and_a_corrupt_one_gives_none() {
+        let (one, two, ten) = (slide("one"), slide("two"), slide("ten"));
+        let rows: &[(&str, &str, Entries, Option<&str>)] = &[
+            (
+                "a document",
+                "docx",
+                Some(&[(
+                    "word/document.xml",
+                    "<w:document><w:body><w:p><w:r><w:t>Linear Algebra</w:t></w:r></w:p><w:p><w:r><w:t>Homework 2</w:t></w:r></w:p></w:body></w:document>",
+                )]),
+                Some("Linear Algebra Homework 2"),
+            ),
+            (
+                "slides in their order, not the archive's",
+                "pptx",
+                Some(&[
+                    ("ppt/slides/slide10.xml", ten.as_str()),
+                    ("ppt/slides/slide1.xml", one.as_str()),
+                    ("ppt/slides/slide2.xml", two.as_str()),
+                    ("ppt/slideLayouts/slideLayout1.xml", "<a:t>layout</a:t>"),
+                    ("ppt/slides/_rels/slide1.xml.rels", "<r>rels</r>"),
+                ]),
+                Some("one two ten"),
+            ),
+            (
+                "a spreadsheet",
+                "xlsx",
+                Some(&[(
+                    "xl/sharedStrings.xml",
+                    "<sst><si><t>Budget</t></si><si><t>2026</t></si></sst>",
+                )]),
+                Some("Budget 2026"),
+            ),
+            (
+                "a document with no text part",
+                "docx",
+                Some(&[("docProps/core.xml", "<cp:title>x</cp:title>")]),
+                Some(""),
+            ),
+            ("a corrupt zip", "docx", None, None),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for (case, ext, entries, expected) in rows {
+            let path = dir.path().join(format!("file.{ext}"));
+            match entries {
+                Some(entries) => write_zip(&path, entries),
+                None => std::fs::write(&path, CORRUPT_ZIP).unwrap(),
+            }
+            let words = office_text(&path, ext)
+                .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "));
+            assert_eq!(words.as_deref(), *expected, "{case}");
+        }
+    }
+
+    #[test]
+    fn ocr_noise_is_told_apart_from_prose() {
+        let rows = [
+            ("Linear algebra lecture notes", 1.0),
+            ("Hello, world!", 1.0),
+            ("Café résumé bánh mì", 1.0),
+            ("Invoice 2026-11-20 total 1,200.50", 1.0),
+            (".;!!;)7°—;J©", 0.0),
+            ("Collocations .;!!;)7°—;J© l1ke", 1.0 / 3.0),
+            ("— — —", 0.0),
+            ("", 0.0),
+        ];
+        for (text, expected) in rows {
+            assert_eq!(plain_word_share(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_by_its_extension_and_unreadable_ones_give_no_text() {
+        let prose = "Linear algebra lecture notes on eigenvalues";
+        let rows: &[(&str, Option<&[u8]>, &str)] = &[
+            ("notes.txt", Some(prose.as_bytes()), prose),
+            ("NOTES.TXT", Some(prose.as_bytes()), prose),
+            (
+                "spaced.md",
+                Some(b"  Linear   algebra \n\n\n lecture   notes on eigenvalues "),
+                "Linear algebra\nlecture notes on eigenvalues",
+            ),
+            (
+                "page.html",
+                Some(b"<p>Linear algebra</p><script>x</script><p>lecture notes on eigenvalues</p>"),
+                "Linear algebra\nlecture notes on eigenvalues",
+            ),
+            ("short.txt", Some(b"hi there"), ""),
+            ("empty.txt", Some(b""), ""),
+            (
+                "nul.txt",
+                Some(b"Linear algebra lecture\0notes on eigenvalues"),
+                "",
+            ),
+            (
+                "blob.bin",
+                Some(&[0x7f, b'E', b'L', b'F', 0, 1, 2, 0xff, 0xfe]),
+                "",
+            ),
+            ("noextension", Some(prose.as_bytes()), ""),
+            ("broken.docx", Some(CORRUPT_ZIP), ""),
+            ("missing.txt", None, ""),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes, expected) in rows {
+            let path = dir.path().join(name);
+            if let Some(bytes) = bytes {
+                std::fs::write(&path, bytes).unwrap();
+            }
+            let content = read(&path, name, None, None);
+            assert_eq!(content.body, *expected, "{name}");
+            assert_eq!(content.file_name, *name, "{name}");
+            assert!(!content.scanned, "{name}");
+        }
     }
 }

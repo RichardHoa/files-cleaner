@@ -16,7 +16,7 @@ mod store;
 mod trace;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fmt::{self, Write as _};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -935,7 +935,8 @@ impl Analysis {
             let similarity = |i: usize, j: usize| {
                 cluster::similarity(&self.vectors[i], &self.vectors[j], same_topic(i, j))
             };
-            let report = self.similarity_report(settings, &named, &left_out, &placed, similarity);
+            let report =
+                trace::similarity_report(self, settings, &named, &left_out, &placed, similarity);
             trace::write(trace::SIMILARITY, "similarity.txt", &report);
         }
         folders.sort_by(|a, b| {
@@ -1188,103 +1189,6 @@ impl Analysis {
             },
             targets,
         ))
-    }
-
-    /// For tuning the thresholds: compares what clustering compares.
-    fn similarity_report(
-        &self,
-        settings: &Settings,
-        folders: &[(String, &[usize])],
-        ungrouped: &[usize],
-        placed: &BTreeMap<usize, String>,
-        similarity: impl Fn(usize, usize) -> f32,
-    ) -> String {
-        const NEAREST: usize = 10;
-        let n = self.files.len();
-        let mut home: Vec<Option<&str>> = vec![None; n];
-        for (name, members) in folders {
-            members.iter().for_each(|&i| home[i] = Some(name));
-        }
-        let label = |i: usize| {
-            format!(
-                "{}  [topic: {}]",
-                file_name(&self.files[i]),
-                self.cards[i].topic
-            )
-        };
-        let average = |i: usize, members: &[usize]| {
-            let others: Vec<f32> = members
-                .iter()
-                .filter(|&&j| j != i)
-                .map(|&j| similarity(i, j))
-                .collect();
-            others.iter().sum::<f32>() / others.len().max(1) as f32
-        };
-        let mut out = String::new();
-        let _ = writeln!(
-            out,
-            "Folder threshold {:.2} · existing folder threshold {:.2} · smallest folder {}\n\
-             Same topic, or topics sharing a mark, count as 1.00. Folders of archives, images, installers and scanned PDFs aren't listed.\n",
-            settings.folder_threshold, settings.existing_folder_threshold, settings.smallest_folder
-        );
-        for (name, members) in folders {
-            let inside =
-                members.iter().map(|&i| average(i, members)).sum::<f32>() / members.len() as f32;
-            let _ = writeln!(
-                out,
-                "== {name} ({} files), average inside {inside:.2}",
-                members.len()
-            );
-            for &i in members.iter() {
-                let _ = writeln!(out, "   in   {:.2}  {}", average(i, members), label(i));
-            }
-            let mut outside: Vec<(f32, usize)> = (0..n)
-                .filter(|i| !members.contains(i))
-                .map(|i| (average(i, members), i))
-                .collect();
-            outside.sort_by(|a, b| b.0.total_cmp(&a.0));
-            for &(score, i) in outside.iter().take(NEAREST) {
-                let place = home[i].map_or("left where it is".to_string(), |f| format!("in {f}"));
-                let _ = writeln!(out, "   out  {score:.2}  {}  ({place})", label(i));
-            }
-            let centre = centroid(members.iter().map(|&i| &self.vectors[i])).unwrap_or_default();
-            for f in &self.subfolders {
-                let _ = writeln!(
-                    out,
-                    "   existing {:.2}  {}/",
-                    cosine(&centre, &f.centroid),
-                    f.name
-                );
-            }
-            out.push('\n');
-        }
-        let _ = writeln!(out, "== Left out of every folder");
-        for &i in ungrouped {
-            let nearest_file = (0..n)
-                .filter(|&j| j != i)
-                .map(|j| (similarity(i, j), j))
-                .max_by(|a, b| a.0.total_cmp(&b.0));
-            let nearest_folder = folders
-                .iter()
-                .map(|(name, members)| (average(i, members), name))
-                .max_by(|a, b| a.0.total_cmp(&b.0));
-            let _ = write!(out, "   {}", label(i));
-            if let Some((score, name)) = nearest_folder {
-                let _ = write!(out, "\n        nearest folder {score:.2} {name}");
-            }
-            if let Some((score, j)) = nearest_file {
-                let _ = write!(
-                    out,
-                    "\n        nearest file   {score:.2} {}",
-                    file_name(&self.files[j])
-                );
-            }
-            if let Some(folder) = placed.get(&i) {
-                let _ = write!(out, "\n        placed by the model in {folder}");
-            }
-            out.push('\n');
-        }
-        out
     }
 
     /// A shared mark is preferred over the commonest topic, as topics are often

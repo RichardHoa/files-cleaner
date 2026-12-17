@@ -206,3 +206,113 @@ fn saved_rules_read_back_unchanged_beside_old_rules() {
     let config = read_config(&path, home).unwrap();
     assert_eq!(config.rules, rules);
 }
+
+#[test]
+fn saving_an_invalid_change_is_refused_and_leaves_the_file_untouched() {
+    let folder = scan_root();
+    let path = folder.path().join("settings.json");
+    let before = "{\n  \"config\": { \"grouping\": { \"smallestFolder\": 3 } }\n}\n";
+    fs::write(&path, before).unwrap();
+    let home = Path::new("/Users/me");
+
+    let err = save_config(&path, &SettingChange::SmallestFolder(Some(1)), home).unwrap_err();
+
+    assert!(err.message.contains("2 and 10"), "{}", err.message);
+    assert_eq!(
+        (err.line, err.column),
+        (None, None),
+        "the refused text was never written"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+}
+
+#[test]
+fn saving_one_setting_keeps_the_others_and_other_sections_as_written() {
+    let folder = scan_root();
+    let path = folder.path().join("settings.json");
+    fs::write(
+        &path,
+        r#"{
+  "recentScanRoots": ["/Users/me/Downloads"],
+  "config": {
+    "neverTouch": ["~/Keep"],
+    "defaultCopyRule": "oldest",
+    "grouping": { "smallestFolder": 4 }
+  }
+}"#,
+    )
+    .unwrap();
+    let home = Path::new("/Users/me");
+
+    save_config(
+        &path,
+        &SettingChange::NeverTouch(vec![
+            PathBuf::from("/Users/me/Keep"),
+            PathBuf::from("/Volumes/Backup"),
+        ]),
+        home,
+    )
+    .unwrap();
+
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!({
+            "recentScanRoots": ["/Users/me/Downloads"],
+            "config": {
+                "neverTouch": ["~/Keep", "/Volumes/Backup"],
+                "defaultCopyRule": "oldest",
+                "grouping": { "smallestFolder": 4 }
+            }
+        })
+    );
+}
+
+#[test]
+fn clearing_the_last_grouping_setting_removes_the_grouping_section() {
+    let folder = scan_root();
+    let path = folder.path().join("settings.json");
+    fs::write(
+        &path,
+        r#"{ "config": { "grouping": { "smallestFolder": 4 } } }"#,
+    )
+    .unwrap();
+    let home = Path::new("/Users/me");
+
+    let config = save_config(&path, &SettingChange::SmallestFolder(None), home).unwrap();
+
+    assert_eq!(config.grouping.smallest_folder, 2);
+    assert!(!fs::read_to_string(&path).unwrap().contains("grouping"));
+}
+
+#[test]
+fn an_error_in_a_config_section_after_others_is_placed_in_the_whole_file() {
+    let folder = scan_root();
+    let path = folder.path().join("settings.json");
+    fs::write(
+        &path,
+        "{\n  \"recentScanRoots\": [],\n  \"config\": {\n    \"grouping\": {\n      \"smallestFolder\": 1\n    }\n  }\n}\n",
+    )
+    .unwrap();
+    let home = Path::new("/Users/me");
+
+    let read = read_config(&path, home).unwrap_err();
+    let saved = save_config(&path, &SettingChange::Notifications(true), home).unwrap_err();
+
+    assert_eq!((read.line, read.column), (Some(5), Some(7)));
+    assert_eq!(saved, read, "saving reports the same place");
+}
+
+#[test]
+fn an_error_on_the_line_a_config_section_starts_is_placed_by_its_column_in_the_file() {
+    let folder = scan_root();
+    let path = folder.path().join("settings.json");
+    let text = r#"{ "recentScanRoots": [], "config": { "neverTouch": ["Keep"] } }"#;
+    fs::write(&path, text).unwrap();
+
+    let err = read_config(&path, Path::new("/Users/me")).unwrap_err();
+
+    let column = text.find(r#""Keep""#).unwrap() + 1;
+    assert_eq!((err.line, err.column), (Some(1), Some(column)));
+}
