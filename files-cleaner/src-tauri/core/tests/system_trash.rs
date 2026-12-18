@@ -14,7 +14,8 @@ fn a_run_trashes_a_copy_to_the_system_trash_and_undo_puts_it_back() {
     let dir = scan_root();
     let journal = journal_dir();
     write(dir.path(), "keep.txt", "same contents");
-    let copy = write(dir.path(), "a/copy.txt", "same contents");
+    // Beside the kept file, so no emptied folder is trashed along with it.
+    let copy = write(dir.path(), "copy.txt", "same contents");
     // Older, so it's the copy that's trashed.
     fs::File::options()
         .write(true)
