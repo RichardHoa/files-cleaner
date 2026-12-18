@@ -2,10 +2,11 @@
 //! (ADR-0012).
 
 use std::collections::BTreeSet;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
@@ -14,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::database::{delete_database, is_damaged, open_database, Durability};
 use crate::planner::{OperationKind, Reason, SourceState};
+use crate::protection::canonical;
 use crate::scanner::millis;
 use crate::session_id;
 
@@ -161,8 +163,8 @@ pub fn lock_scan_root(journal_dir: &Path, scan_root: &Path) -> Result<SessionLoc
     }
     // The same folder as the Sessions run from it, which were planned from a
     // canonical Scan Root.
-    let canonical = fs::canonicalize(scan_root).unwrap_or_else(|_| scan_root.to_path_buf());
-    let root = open_lock(&scan_root_lock(journal_dir, &canonical))?;
+    let real = canonical(scan_root).unwrap_or_else(|_| scan_root.to_path_buf());
+    let root = open_lock(&scan_root_lock(journal_dir, &real))?;
     match root.try_lock() {
         Ok(()) => Ok(SessionLock {
             _all: all,
@@ -224,9 +226,25 @@ fn scan_root_lock(journal_dir: &Path, scan_root: &Path) -> PathBuf {
         .join(format!("{name}.lock"))
 }
 
-/// Letter case is ignored, erring towards seeing the same Scan Root.
+/// Letter case is ignored, erring towards seeing the same Scan Root. So is the
+/// Windows `\\?\` spelling: Scan Roots past `MAX_PATH` keep it, and a path
+/// given by a caller may have it or not.
 fn key(path: &Path) -> String {
     path.components()
+        .map(|component| match component {
+            Component::Prefix(prefix) => match prefix.kind() {
+                Prefix::VerbatimDisk(drive) => OsString::from(format!("{}:", drive as char)),
+                Prefix::VerbatimUNC(server, share) => {
+                    let mut plain = OsString::from(r"\\");
+                    plain.push(server);
+                    plain.push(r"\");
+                    plain.push(share);
+                    plain
+                }
+                _ => component.as_os_str().to_os_string(),
+            },
+            _ => component.as_os_str().to_os_string(),
+        })
         .collect::<PathBuf>()
         .to_string_lossy()
         .to_lowercase()
