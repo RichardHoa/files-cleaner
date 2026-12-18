@@ -2,6 +2,7 @@
 name = "files-cleaner-core"
 version = "0.1.0"
 edition = "2021"
+publish = false
 description = "Scanning, planning, journaling and Undo for Files Cleaner, with no Tauri dependency (ADR-0003)"
 
 [dependencies]

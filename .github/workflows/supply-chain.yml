@@ -1,0 +1,75 @@
+# What the Semgrep job doesn't check: RustSec advisories, licenses and crate sources (cargo-deny),
+# and known CVEs in an SBOM that also lists the bundled native code (grype).
+# Platforms calls it too, so a release can't ship past a failure and carries the SBOM.
+name: Supply chain
+
+on:
+  pull_request: {}
+  # Tag pushes come in through Platforms instead.
+  push:
+    branches: ["**"]
+  schedule:
+    # A new advisory can land on a lockfile nobody touched.
+    - cron: 17 9 * * *
+  workflow_dispatch: {}
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    name: cargo-deny
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: files-cleaner/src-tauri/Cargo.toml
+          arguments: --workspace --all-features
+
+  sbom:
+    name: SBOM and CVE scan
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-cyclonedx
+
+      # `all` because the release builds llama.cpp with Metal on macOS and Vulkan elsewhere.
+      - name: Write the Rust SBOM
+        working-directory: files-cleaner/src-tauri
+        run: cargo cyclonedx --format json --spec-version 1.5 --target all
+
+      - name: Add the bundled native code
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: >
+          python3 .github/scripts/merge_sbom.py
+          --cargo-sbom files-cleaner/src-tauri/files-cleaner.cdx.json
+          --native files-cleaner/src-tauri/native-components.cdx.json
+          --build-rs files-cleaner/src-tauri/build.rs
+          --version "$VERSION"
+          --out files-cleaner-sbom.cdx.json
+
+      # Before the scan, so a failing scan still leaves the SBOM to look at.
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5.0.0
+        with:
+          name: sbom
+          path: files-cleaner-sbom.cdx.json
+          retention-days: 7
+
+      # A false positive goes in .grype.yaml at the repo root, under `ignore`, with the reason.
+      - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          sbom: files-cleaner-sbom.cdx.json
+          severity-cutoff: high
+          output-format: table
+          cache-db: true

@@ -1,0 +1,63 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "version": 1,
+  "components": [
+    {
+      "type": "library",
+      "bom-ref": "native:llama.cpp",
+      "name": "llama.cpp",
+      "version": "b11429",
+      "description": "Source vendored inside the llama-cpp-sys-2 crate. Bumping llama-cpp-2 changes it: look up the llama.cpp submodule commit of the new crate release and its bNNNN tag.",
+      "licenses": [{ "license": { "id": "MIT" } }],
+      "purl": "pkg:github/ggml-org/llama.cpp@b11429",
+      "cpe": "cpe:2.3:a:ggml:llama.cpp:b11429:*:*:*:*:*:*:*",
+      "externalReferences": [{ "type": "vcs", "url": "https://github.com/ggml-org/llama.cpp/tree/d81235049384534c167caea52b85a694f6103d14" }],
+      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "llama-cpp-sys-2@0.1.160" }]
+    },
+    {
+      "type": "library",
+      "bom-ref": "native:sqlite",
+      "name": "SQLite",
+      "version": "3.54.1",
+      "description": "Amalgamation bundled inside the libsqlite3-sys crate (rusqlite's `bundled` feature): SQLITE_VERSION in its sqlite3/sqlite3.h.",
+      "licenses": [{ "license": { "id": "blessing" } }],
+      "purl": "pkg:generic/sqlite@3.54.1",
+      "cpe": "cpe:2.3:a:sqlite:sqlite:3.54.1:*:*:*:*:*:*:*",
+      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "libsqlite3-sys@0.40.0" }]
+    },
+    {
+      "type": "library",
+      "bom-ref": "native:tesseract",
+      "name": "Tesseract",
+      "version": "5.5.2",
+      "description": "Built from source by the tesseract-rs crate: TESSERACT_URL in its build.rs.",
+      "licenses": [{ "license": { "id": "Apache-2.0" } }],
+      "purl": "pkg:github/tesseract-ocr/tesseract@5.5.2",
+      "cpe": "cpe:2.3:a:tesseract_ocr_project:tesseract_ocr:5.5.2:*:*:*:*:*:*:*",
+      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "tesseract-rs@0.4.0" }]
+    },
+    {
+      "type": "library",
+      "bom-ref": "native:leptonica",
+      "name": "Leptonica",
+      "version": "1.87.0",
+      "description": "Built from source by the tesseract-rs crate: LEPTONICA_URL in its build.rs.",
+      "licenses": [{ "license": { "id": "BSD-2-Clause" } }],
+      "purl": "pkg:github/danbloomberg/leptonica@1.87.0",
+      "cpe": "cpe:2.3:a:leptonica:leptonica:1.87.0:*:*:*:*:*:*:*",
+      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "tesseract-rs@0.4.0" }]
+    },
+    {
+      "type": "library",
+      "bom-ref": "native:pdfium",
+      "name": "PDFium",
+      "version": "chromium/7881",
+      "description": "Prebuilt library build.rs downloads from bblanchon/pdfium-binaries. NVD files PDFium bugs as Chrome CVEs, so no scanner matches it: keep it current instead.",
+      "licenses": [{ "license": { "id": "BSD-3-Clause" } }],
+      "purl": "pkg:github/bblanchon/pdfium-binaries@chromium%2F7881",
+      "externalReferences": [{ "type": "distribution", "url": "https://github.com/bblanchon/pdfium-binaries/releases/tag/chromium%2F7881" }],
+      "properties": [{ "name": "files-cleaner:pinned-by-build-rs", "value": "const PDFIUM_RELEASE: &str = \"chromium%2F7881\";" }]
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+# cargo-deny, run by .github/workflows/supply-chain.yml.
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# The platforms the release ships for: crates only other targets pull in never reach a user.
+targets = [
+  "aarch64-apple-darwin",
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+]
+
+[advisories]
+# Tauri's GTK 3 bindings on Linux are flagged unmaintained, and nothing here can replace them,
+# so "unmaintained" only counts for crates the workspace itself depends on.
+unmaintained = "workspace"
+yanked = "deny"
+# Each entry: { id = "RUSTSEC-YYYY-NNNN", reason = "why it can't reach users, or what we wait for" }
+ignore = []
+
+[licenses]
+# Exactly the licenses Cargo.lock needs today, so a crate with a new one fails until someone allows it.
+# MPL-2.0 (cssparser, option-ext) is file-level copyleft: fine to ship as long as those crates stay unmodified.
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-3-Clause",
+  "CDLA-Permissive-2.0",
+  "ISC",
+  "MIT",
+  "MPL-2.0",
+  "Unicode-3.0",
+  "Zlib",
+]
+confidence-threshold = 0.93
+
+[licenses.private]
+ignore = true
+
+[bans]
+# Tauri alone brings two versions of dozens of crates; there is nothing to act on.
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
