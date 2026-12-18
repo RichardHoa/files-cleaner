@@ -116,4 +116,38 @@ mod tests {
             assert!(earlier < later, "{earlier} sorts before {later}");
         }
     }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Before 1970 too, which a wrong clock gives, and far past 9999,
+        /// when the year outgrows its four digits.
+        fn any_time() -> impl Strategy<Value = SystemTime> {
+            let secs = prop_oneof![0..4_200_000_000u64, any::<u64>()];
+            (any::<bool>(), secs, 0..1_000_000_000u32).prop_filter_map(
+                "a time the OS can hold",
+                |(before, secs, nanos)| {
+                    let offset = Duration::new(secs, nanos);
+                    if before {
+                        UNIX_EPOCH.checked_sub(offset)
+                    } else {
+                        UNIX_EPOCH.checked_add(offset)
+                    }
+                },
+            )
+        }
+
+        proptest! {
+            #[test]
+            fn every_session_id_given_for_any_time_is_valid(
+                time in any_time(),
+                n in prop_oneof![0..3usize, 0..2000usize],
+            ) {
+                for id in candidates(time).take(3).chain(candidates(time).nth(n)) {
+                    prop_assert!(is_valid(&id), "{id}");
+                }
+            }
+        }
+    }
 }

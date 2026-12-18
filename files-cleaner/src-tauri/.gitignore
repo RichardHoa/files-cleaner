@@ -16,3 +16,6 @@
 /pdfium/
 /tessdata/
 /vulkan/
+
+# Temp folders left behind by the app crate's tests
+/test-tmp/

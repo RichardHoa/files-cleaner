@@ -23,12 +23,14 @@ pub fn free_name(name: &str, taken: &HashSet<String>) -> String {
         return name.to_string();
     }
     let (stem, extension) = split_extension(name);
-    let (base, first) = match strip_suffix(stem) {
-        Some((base, n)) => (base, n + 1),
-        None => (stem, 1),
-    };
-    (first..)
+    let (base, first) = strip_suffix(stem)
+        .and_then(|(base, n)| Some((base, n.checked_add(1)?)))
+        .unwrap_or((stem, 1));
+    // At u64::MAX there's no counting on, so the whole stem gets a suffix of
+    // its own.
+    (first..=u64::MAX)
         .map(|n| format!("{base} ({n}){extension}"))
+        .chain((1..).map(|n| format!("{stem} ({n}){extension}")))
         .find(|candidate| !taken.contains(&candidate.to_lowercase()))
         .expect("there is always a free suffix")
 }
@@ -87,12 +89,25 @@ mod tests {
             (file, "a (2).pdf", &["a (2).pdf", "a (3).pdf"], "a (4).pdf"),
             (file, "a (x).pdf", &["a (x).pdf"], "a (x) (1).pdf"),
             (file, "a ().pdf", &["a ().pdf"], "a () (1).pdf"),
+            (file, "a (+1).pdf", &["a (+1).pdf"], "a (+1) (1).pdf"),
             (file, "a(2).pdf", &["a(2).pdf"], "a(2) (1).pdf"),
             (
                 file,
                 "a (99999999999999999999).pdf",
                 &["a (99999999999999999999).pdf"],
                 "a (99999999999999999999) (1).pdf",
+            ),
+            (
+                file,
+                "a (18446744073709551614).pdf",
+                &["a (18446744073709551614).pdf"],
+                "a (18446744073709551615).pdf",
+            ),
+            (
+                file,
+                "a (18446744073709551615).pdf",
+                &["a (18446744073709551615).pdf"],
+                "a (18446744073709551615) (1).pdf",
             ),
             (file, "notes", &["notes"], "notes (1)"),
             (file, ".env", &[".env"], ".env (1)"),
@@ -115,6 +130,67 @@ mod tests {
                 *expected,
                 "{name} with {taken:?} taken"
             );
+        }
+    }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Some already end in a Clash Suffix, at the edges of `u64` too, so
+        /// counting on from it is reached.
+        fn name() -> impl Strategy<Value = String> {
+            let suffix = prop_oneof![0..5u64, Just(u64::MAX - 1), Just(u64::MAX), any::<u64>()];
+            prop_oneof![
+                "[a-zA-Z .()0-9]{0,12}",
+                any::<String>(),
+                ("[a-zA-Z ]{0,6}", suffix, "(\\.[a-zA-Z]{0,4})?")
+                    .prop_map(|(base, n, ext)| format!("{base} ({n}){ext}")),
+            ]
+        }
+
+        /// Lowercase, as `names_in` gives them, and mostly the name's own
+        /// suffixed forms, so clashes are common.
+        fn taken_for(name: String) -> impl Strategy<Value = (String, HashSet<String>)> {
+            let (stem, extension) = split_extension(&name);
+            let (base, _) = strip_suffix(stem).unwrap_or((stem, 0));
+            let mut near: Vec<String> = (0..6)
+                .map(|n| format!("{base} ({n}){extension}").to_lowercase())
+                .collect();
+            near.push(name.to_lowercase());
+            (
+                proptest::sample::subsequence(near.clone(), 0..=near.len()),
+                prop::collection::vec("[a-z .()0-9]{0,10}", 0..4),
+            )
+                .prop_map(move |(near, other)| {
+                    (name.clone(), near.into_iter().chain(other).collect())
+                })
+        }
+
+        proptest! {
+            #[test]
+            fn a_clash_suffix_is_never_taken_keeps_the_extension_and_is_the_name_when_free(
+                (name, taken) in name().prop_flat_map(taken_for)
+            ) {
+                let free = free_name(&name, &taken);
+                prop_assert!(!taken.contains(&free.to_lowercase()), "{free} is taken");
+                prop_assert_eq!(split_extension(&free).1, split_extension(&name).1);
+                if !taken.contains(&name.to_lowercase()) {
+                    prop_assert_eq!(&free, &name);
+                }
+
+                let folder = free_folder_name(&name, &taken);
+                prop_assert!(!taken.contains(&folder.to_lowercase()), "{folder} is taken");
+                prop_assert!(folder.starts_with(name.as_str()));
+            }
+
+            #[test]
+            fn splitting_a_name_loses_nothing(
+                name in prop_oneof![any::<String>(), "[.a-z ]{0,8}", "\\.?.{0,4}\\..{0,4}(\\..{0,3})?"]
+            ) {
+                let (stem, extension) = split_extension(&name);
+                prop_assert_eq!(format!("{stem}{extension}"), name);
+            }
         }
     }
 }

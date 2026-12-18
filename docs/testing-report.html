@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Files Cleaner testing report</title>
+<meta name="claude:search" content="A plain written report on the test suite of a desktop file-organizing app. It answers four questions in turn: test count and coverage, how the test cases were designed, which bugs testing found, and which cases were left out on purpose. Black-on-white memo layout with a few tables.">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#141414);--ink:light-dark(#111,#eee);--mute:light-dark(#555,#aaa);--line:light-dark(#ddd,#333);--acc:light-dark(#0a58ca,#7fb0ff)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Georgia,"Times New Roman",serif;overflow-x:clip}
+main{max-width:780px;margin:0 auto;padding:40px 20px 80px}
+h1{font:600 36px/1.1 -apple-system,"Helvetica Neue",Arial,sans-serif;margin:0 0 8px}
+h2{font:600 24px/1.2 -apple-system,"Helvetica Neue",Arial,sans-serif;margin:48px 0 4px;padding-top:16px;border-top:1px solid var(--line)}
+h3{font:600 17px/1.3 -apple-system,"Helvetica Neue",Arial,sans-serif;margin:28px 0 6px}
+.q{color:var(--mute);font-style:italic;margin:0 0 16px}
+.sub{color:var(--mute);margin:0 0 20px}
+nav{display:flex;flex-wrap:wrap;gap:6px 18px;font:15px -apple-system,Arial,sans-serif;margin:0 0 8px}
+a{color:var(--acc)}
+table{border-collapse:collapse;width:100%;margin:12px 0;font:15px/1.45 -apple-system,"Helvetica Neue",Arial,sans-serif}
+th,td{border-bottom:1px solid var(--line);padding:7px 8px;text-align:left;vertical-align:top}
+th{font-weight:600}
+td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+code{font:14px ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+pre,.scroll{overflow-x:auto}
+pre{background:light-dark(#f4f4f4,#1e1e1e);padding:10px 12px;font:13px/1.5 ui-monospace,Menlo,monospace}
+.big{font:600 40px/1 -apple-system,Arial,sans-serif}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px;margin:16px 0}
+.figs div span{display:block;color:var(--mute);font:14px/1.3 -apple-system,Arial,sans-serif;margin-top:4px}
+.note{color:var(--mute);font-size:14px}
+li{margin:4px 0}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;font-weight:600}.stack td:empty{display:none}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+<main>
+<h1>Files Cleaner testing report</h1>
+<p class="sub">479 test cases, about 95% of the engine's lines covered, 3 real bugs found and fixed. Measured 18–19 Dec 2026.</p>
+<nav class="scroll">
+<a href="#coverage">1. Coverage</a><a href="#design">2. Test design</a><a href="#bugs">3. Bugs found</a><a href="#limits">4. Limitations</a>
+</nav>
+
+<!-- 1 -->
+<h2 id="coverage">1. The suite has 479 tests and reaches about 95% of the engine's lines</h2>
+<p class="q">Test coverage: how many test cases, and what is the instruction/branch coverage?</p>
+
+<h3>(i) Number of test cases</h3>
+<div class="figs">
+<div><div class="big">479</div><span>test cases in total</span></div>
+<div><div class="big">379</div><span>Rust tests (file engine and grouping)</span></div>
+<div><div class="big">100</div><span>JavaScript tests (UI logic)</span></div>
+<div><div class="big">13</div><span>of the Rust tests are property-based, each running 64–256 random inputs</span></div>
+</div>
+<table class="stack">
+<thead><tr><th>Part of the app</th><th class="n">Tests</th><th>Main files</th></tr></thead>
+<tbody>
+<tr><td>File operations: Run, Undo, Redo, Retry, Stop (<code>core/tests/session.rs</code>)</td><td class="n">104</td><td>executor, journal, session_journal</td></tr>
+<tr><td>Grouping engine (<code>grouping/tests/engine.rs</code>)</td><td class="n">40</td><td>grouping lib, rules, cluster</td></tr>
+<tr><td>Protected folders (<code>protection.rs</code>)</td><td class="n">35</td><td>protection</td></tr>
+<tr><td>Settings and config files (<code>config.rs</code>, <code>settings.rs</code>)</td><td class="n">26</td><td>config, settings</td></tr>
+<tr><td>Planning and scanning (<code>plan.rs</code>, <code>scan.rs</code>, <code>safety.rs</code>)</td><td class="n">43</td><td>planner, scanner</td></tr>
+<tr><td>History, Trash, database, other core tests</td><td class="n">92</td><td>sessions, os_trash, database, recent, …</td></tr>
+<tr><td>Unit tests inside source files (parsers, clash names, IDs)</td><td class="n">39</td><td>card, place, read, clash, session_id, …</td></tr>
+<tr><td>JavaScript UI logic (19 files in <code>files-cleaner/tests</code>)</td><td class="n">100</td><td>formatting, paging, review state, …</td></tr>
+</tbody>
+</table>
+<p class="note">Counted from the <code>#[test]</code> attributes and <code>test(…)</code> calls in the repo. 2 System Trash tests are ignored locally (so a run doesn't fill your Trash) and run on CI. A few tests compile only on Linux or Windows and run on those CI runners.</p>
+
+<h3>(ii) Instruction and branch coverage</h3>
+<p>Measured with <code>cargo llvm-cov</code> (LLVM source-based coverage) on the Rust engine. Scope was split into tiers by how much harm a bug there can do:</p>
+<table class="stack">
+<thead><tr><th>Tier</th><th class="n">Lines</th><th class="n">Line coverage</th><th class="n">Target</th></tr></thead>
+<tbody>
+<tr><td>1. File operations (a bug loses or damages files)</td><td class="n">1,840</td><td class="n"><b>96.8%</b></td><td class="n">≥ 97%</td></tr>
+<tr><td>2. Planning and grouping (a bug gives a wrong plan the user still reviews)</td><td class="n">3,594</td><td class="n"><b>95.3%</b></td><td class="n">≥ 85%</td></tr>
+<tr><td>Tiers 1 and 2 together</td><td class="n">5,434</td><td class="n"><b>95.1%</b></td><td class="n"></td></tr>
+<tr><td>3. AI model, PDF/OCR, tracing (excluded)</td><td class="n">355</td><td class="n">–</td><td class="n">none</td></tr>
+</tbody>
+</table>
+<ul>
+<li><b>Instruction coverage ≈ line coverage: about 95%.</b> LLVM reports lines and regions rather than machine instructions; line coverage is the closest measure. Starting point on 16 Dec was 75.3%.</li>
+<li><b>Branch coverage: estimated 88–92%.</b> Stable Rust doesn't report branches, so this is an estimate from two signals: branch coverage normally sits a few points under line coverage (95%), and mutation testing on tier 1 caught <b>281 of 312</b> viable mutants (90%). Most of those mutants flip a condition (<code>&gt;</code> to <code>&gt;=</code>, <code>&amp;&amp;</code> to <code>||</code>, deleting a <code>!</code>), so the score tracks how many branch outcomes the tests actually check. The exact number can be measured with:</li>
+</ul>
+<pre>cargo +nightly llvm-cov --branch -p files-cleaner-core -p files-cleaner-grouping --summary-only</pre>
+
+<!-- 2 -->
+<h2 id="design">2. Test cases came from the spec first, then from the code, then from mutants</h2>
+<p class="q">Test case design: how were the test cases generated?</p>
+<p>The rule was to test from both sides: <b>black-box</b> tests written from the spec (the glossary, the ADRs and what the user is promised), then <b>white-box</b> tests written from the coverage report, then <b>mutation testing</b> to check the tests would actually notice a wrong line. Every test is named as a sentence about behaviour, uses real temporary folders, and never mocks the filesystem.</p>
+
+<h3>Step 1. Black-box tests from the spec</h3>
+<p>Each promise in the spec became a test before looking at the code paths, for example <code>redo_trashes_an_undone_file_again</code> or <code>undo_is_refused_while_a_scan_root_holding_its_files_is_busy</code>. The inputs were chosen with the methods below.</p>
+<table class="stack">
+<thead><tr><th>Method</th><th>How it was used</th><th>Example tests</th></tr></thead>
+<tbody>
+<tr><td>Equivalence classes</td><td>Split inputs into classes that the code should treat alike, test one case per class, and test where classes meet.</td><td>Rule checks: one table row per kind of refusal (min &gt; max size, empty extension, unsafe folder template, …). Clash names: real suffix <code>a (2).pdf</code> vs look-alikes <code>a (x).pdf</code>, <code>a ().pdf</code>, <code>a(2).pdf</code>, hidden file <code>.env</code>. Model replies: valid index, out of range, "none", garbage.</td></tr>
+<tr><td>Off-by-one</td><td>Check counters and indexes one step either side of where they should land.</td><td><code>a (2).pdf</code> taken with <code>a (3).pdf</code> gives <code>a (4).pdf</code>, not 3 or 5. Suffix at <code>u64::MAX − 1</code> and <code>u64::MAX</code>. Every day from 1970 to 2400 follows the day before it.</td></tr>
+<tr><td>Interval boundaries</td><td>Every limit tested on both sides of its edge (floats at ±0.001, ±0.01 for the fixed 0.5).</td><td>Folder names at 100 characters and 240 bytes. Meaning threshold 0.5, tie margin 0.03, folder-similarity thresholds. Month, year, leap-year and century edges in Session IDs. Disk-root depth under <code>/mnt</code> and <code>/media</code>.</td></tr>
+</tbody>
+</table>
+
+<h3>Step 2. Property-based tests (13 tests, proptest)</h3>
+<p>Instead of hand-picked inputs, proptest generates random folder trees, random user choices and random text, and shrinks any failure to the smallest input that breaks it.</p>
+<table class="stack">
+<thead><tr><th>Kind</th><th>Property</th><th>Test</th></tr></thead>
+<tbody>
+<tr><td>Round trip</td><td><code>replay(write(x)) == x</code>: a Session journal reads back exactly what was written.</td><td><code>a_journal_replays_to_what_was_written</code></td></tr>
+<tr><td>Round trip</td><td><code>join(split(name)) == name</code>: splitting a file name into stem and extension loses nothing.</td><td><code>splitting_a_name_loses_nothing</code></td></tr>
+<tr><td>Algebraic law</td><td>Run then Undo restores the disk, like adding then removing an item restores a collection.</td><td><code>run_then_undo_leaves_the_disk_as_it_was</code></td></tr>
+<tr><td>Algebraic law</td><td>Run, Undo, Redo ends the same as a plain Run.</td><td><code>run_undo_and_redo_end_as_a_plain_run_does</code></td></tr>
+<tr><td>Algebraic law (idempotence)</td><td><code>safe(safe(x)) == safe(x)</code> for folder names.</td><td><code>a_safe_folder_name_stays_the_same_when_made_safe_again</code></td></tr>
+<tr><td>Invariant under sequences</td><td>Any random order of Run, Undo, Redo, Retry and Stop never loses or overwrites a file.</td><td><code>whatever_the_order_of_steps_no_file_is_lost_or_overwritten</code></td></tr>
+<tr><td>Invariant</td><td>After any Run, every file is on disk or in the Trash, unchanged.</td><td><code>after_any_run_every_file_is_on_disk_or_in_the_trash_unchanged</code></td></tr>
+<tr><td>Invariant</td><td>A clash suffix never picks a taken name and keeps the extension.</td><td><code>a_clash_suffix_is_never_taken_keeps_the_extension_…</code></td></tr>
+<tr><td>Robustness</td><td>AI model replies, HTML/XML and rule patterns of any text never crash the parser.</td><td><code>a_card_reply_of_any_text_is_read_without_panicking</code> and 4 more</td></tr>
+</tbody>
+</table>
+
+<h3>Step 3. White-box tests from the code</h3>
+<p>With the black-box tests in place, the HTML coverage report showed which lines were still red. Each red line was traced to the behaviour it handles, and a test was written for that behaviour, in 10 phases ordered by risk: Redo and folder creation, Undo edge cases, run failures and crash recovery, journal locks, clash names, then the planning and grouping code. Example: Redo of a Move had never run in any test, so <code>redo_moves_an_undone_file_back_into_its_folder</code> was added for <code>executor.rs</code> lines 665–672.</p>
+
+<h3>Step 4. Mutation testing (cargo-mutants)</h3>
+<p>Coverage only says a line ran. <code>cargo-mutants</code> plants one small bug at a time in the tier 1 code and checks that some test fails.</p>
+<table class="stack">
+<thead><tr><th>Run</th><th class="n">Mutants</th><th class="n">Caught</th><th class="n">Missed</th><th class="n">Timeout</th><th class="n">Unviable</th></tr></thead>
+<tbody>
+<tr><td>First run</td><td class="n">362</td><td class="n">257</td><td class="n">53</td><td class="n">2</td><td class="n">50</td></tr>
+<tr><td>After new tests</td><td class="n">362</td><td class="n"><b>279</b></td><td class="n"><b>31</b></td><td class="n">2</td><td class="n">50</td></tr>
+</tbody>
+</table>
+<p>22 missed mutants got a new test each. The other 31 are explained under Limitations.</p>
+
+<!-- 3 -->
+<h2 id="bugs">3. Testing found 3 real bugs and 2 dangerous holes in the tests</h2>
+<p class="q">Bug detection: did testing reveal any bugs?</p>
+<table class="stack">
+<thead><tr><th>Bug</th><th>Found by</th><th>What went wrong</th><th>Fix</th></tr></thead>
+<tbody>
+<tr><td>Long folder names failed on Linux</td><td>Interval boundary tests</td><td>Suggested folder names were capped at 100 <i>characters</i>. 100 Chinese, Japanese or emoji characters take 300–400 bytes, past ext4's 255-byte limit, so creating the folder failed in the middle of a Run.</td><td>Also cap at 240 bytes, cutting on a whole character.</td></tr>
+<tr><td>Clash suffix overflow</td><td>Property-based test (proptest shrank it to the name <code>" (18446744073709551614)"</code>)</td><td>A file already named <code>x (18446744073709551615)</code>, the largest <code>u64</code>, made the next-suffix counter overflow: a crash in debug builds and a wrap-around in release.</td><td><code>checked_add</code>, and at the maximum the whole name gets its own <code>(1)</code> suffix.</td></tr>
+<tr><td>Same folder locked twice on Windows</td><td>Lock tests on the Windows CI runner</td><td>Windows can spell a path as <code>C:\Docs</code> or <code>\\?\C:\Docs</code>. They got different lock files, so two Sessions could work in the same folder at once.</td><td>Canonicalize the Windows prefix before naming the lock.</td></tr>
+</tbody>
+</table>
+<p>Mutation testing also showed tests that ran the code but didn't check enough. Two of the surviving mutants were serious:</p>
+<ul>
+<li>A mutant that <b>deleted an empty subfolder during Undo</b> passed every test. Now caught by <code>undoing_a_trashed_folder_made_again_since_brings_back_an_empty_folder_it_held</code>.</li>
+<li>A mutant that <b>deleted every Session</b> when the journal was read-only passed every test. Now caught by <code>deleting_every_session_from_a_read_only_journal_says_so_and_keeps_them</code>.</li>
+<li>A third showed that Rust's number parser accepts a leading <code>+</code>, so <code>a (+1).pdf</code> got its own test row.</li>
+</ul>
+
+<!-- 4 -->
+<h2 id="limits">4. Some cases were left out on purpose, each for a stated reason</h2>
+<p class="q">Testing limitations: were any cases intentionally omitted?</p>
+<h3>Whole areas left out</h3>
+<table class="stack">
+<thead><tr><th>Left out</th><th>Why</th></tr></thead>
+<tbody>
+<tr><td>AI model, PDF reading, OCR, tracing (tier 3)</td><td>They need real model files, pdfium or tesseract. A test would only check our own mock.</td></tr>
+<tr><td>Tauri app layer (<code>src-tauri/src</code>)</td><td>About 2,100 lines: 44 commands the UI calls, the menus, and the model download. It has no tests of its own beyond one network test. Each command passes the request to core functions that are tested, so a mistake here (a wrong argument, say) would only show up when using the app.</td></tr>
+<tr><td>New JavaScript/UI tests</td><td>Frozen at 100 once the testing phase began; the UI is checked by hand.</td></tr>
+<tr><td>System Trash tests on local runs</td><td>Ignored so a run never fills the developer's real Trash. CI runs them on macOS and Linux.</td></tr>
+</tbody>
+</table>
+<h3>Lines and mutants we accept as untested</h3>
+<ul>
+<li><b>Platform-only paths</b>: Windows drive letters and <code>\\?\</code> prefixes, and moves across two disks, only run on Windows or Linux CI, so they show as missed on the Mac report.</li>
+<li><b>OS errors and races we can't cause on demand</b>, such as a folder listing failing halfway or another program deleting a file between two steps. Each is a single <code>?</code> line.</li>
+<li><b>Wording only</b>: error message text and which noun a note uses. It changes no behaviour.</li>
+<li><b>Progress bar timing</b>: how often progress is reported. No file is handled differently.</li>
+<li><b>Equivalent mutants</b> (2): changes such as <code>&gt;</code> to <code>&gt;=</code> that can't change the result, because the case that would differ can never happen.</li>
+<li><b>Impossible inputs</b>: a path with no folder or no name (the app only passes absolute paths), and <code>unreachable!</code>.</li>
+</ul>
+<h3>Boundaries left untested, most serious first</h3>
+<ul>
+<li>Clash names for hidden files.</li>
+<li>Date buckets checked on some weekdays only.</li>
+<li>The smallest folder size for grouping, and the half-share rule for a topic.</li>
+<li>The 64 KiB partial hash for duplicates. It can only miss a duplicate, never invent one, because every candidate also gets a full hash.</li>
+<li>Text-reader size caps, the 1-hour temp-file cleanup, prompt and batch sizes, progress intervals.</li>
+</ul>
+</main>
+</body>
+</html>

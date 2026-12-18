@@ -10,13 +10,11 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::{downloads, Host};
 use files_cleaner_core::{self as core, SettingChange};
 use files_cleaner_grouping as grouping;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, Emitter};
-
-use crate::downloads;
 
 pub const STATUS_EVENT: &str = "grouping-models";
 
@@ -24,34 +22,38 @@ pub const STATUS_EVENT: &str = "grouping-models";
 const STATUS_EVERY: Duration = Duration::from_millis(250);
 
 /// Pinned at a revision, never a branch, so the hash keeps matching.
-struct Model {
+#[derive(Clone)]
+pub struct Model {
     /// For error messages: "the file-reading model".
-    role: &'static str,
-    name: &'static str,
-    file_name: &'static str,
-    url: &'static str,
-    size: u64,
-    sha256: &'static str,
+    pub role: String,
+    pub name: String,
+    pub file_name: String,
+    pub url: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
-const MODELS: [Model; 2] = [
-    Model {
-        role: "file-reading model",
-        name: "Qwen2.5-1.5B-Instruct",
-        file_name: "qwen2.5-1.5b-instruct-q4_k_m.gguf",
-        url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf",
-        size: 1_117_320_736,
-        sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e",
-    },
-    Model {
-        role: "comparison model",
-        name: "Qwen3-Embedding-0.6B",
-        file_name: "Qwen3-Embedding-0.6B-Q8_0.gguf",
-        url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf",
-        size: 639_150_592,
-        sha256: "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439",
-    },
-];
+/// The file-reading model first, then the comparison model.
+pub fn default_models() -> [Model; 2] {
+    [
+        Model {
+            role: "file-reading model".to_string(),
+            name: "Qwen2.5-1.5B-Instruct".to_string(),
+            file_name: "qwen2.5-1.5b-instruct-q4_k_m.gguf".to_string(),
+            url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/91cad51170dc346986eccefdc2dd33a9da36ead9/qwen2.5-1.5b-instruct-q4_k_m.gguf".to_string(),
+            size: 1_117_320_736,
+            sha256: "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e".to_string(),
+        },
+        Model {
+            role: "comparison model".to_string(),
+            name: "Qwen3-Embedding-0.6B".to_string(),
+            file_name: "Qwen3-Embedding-0.6B-Q8_0.gguf".to_string(),
+            url: "https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/370f27d7550e0def9b39c1f16d3fbaa13aa67728/Qwen3-Embedding-0.6B-Q8_0.gguf".to_string(),
+            size: 639_150_592,
+            sha256: "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439".to_string(),
+        },
+    ]
+}
 
 const CUSTOM_FOLDER: &str = "custom";
 const SOURCE_FILE: &str = "source.json";
@@ -128,15 +130,17 @@ struct Target<'a> {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelStatus {
-    pub name: &'static str,
+    pub name: String,
     pub size: u64,
     /// The partial file while downloading; `None` when neither is on disk.
     pub path: Option<PathBuf>,
 }
 
 pub struct GroupingModels {
+    host: Host,
     folder: PathBuf,
-    app: AppHandle,
+    models: [Model; 2],
+    send: Box<dyn Fn(&Status) + Send + Sync>,
     inner: Mutex<Inner>,
 }
 
@@ -156,16 +160,23 @@ enum Stopped {
 }
 
 impl GroupingModels {
-    pub fn new(app: AppHandle, folder: PathBuf) -> Self {
+    pub fn new(
+        host: Host,
+        folder: PathBuf,
+        models: [Model; 2],
+        send: Box<dyn Fn(&Status) + Send + Sync>,
+    ) -> Self {
         GroupingModels {
+            host,
             folder,
-            app,
+            models,
+            send,
             inner: Mutex::new(Inner::default()),
         }
     }
 
     pub fn installed(&self) -> bool {
-        MODELS.iter().all(|model| self.file(model).is_file())
+        self.models.iter().all(|model| self.file(model).is_file())
     }
 
     /// Both must be installed. `describing_model` is the picked one's link, or
@@ -175,7 +186,7 @@ impl GroupingModels {
             return Err("Download the grouping models first".to_string());
         }
         let describing = match describing_model {
-            None => self.file(&MODELS[0]),
+            None => self.file(&self.models[0]),
             Some(link) => self
                 .source()
                 .filter(|source| source.link == link)
@@ -183,7 +194,7 @@ impl GroupingModels {
                 .filter(|file| file.is_file())
                 .ok_or("The model you picked to describe files isn't downloaded. Pick it again in Settings, or use the default.")?,
         };
-        Ok((describing, self.file(&MODELS[1])))
+        Ok((describing, self.file(&self.models[1])))
     }
 
     pub fn status(&self) -> Status {
@@ -192,8 +203,8 @@ impl GroupingModels {
     }
 
     fn status_of(&self, inner: &Inner) -> Status {
-        let total = MODELS.iter().map(|model| model.size).sum();
-        let downloaded = MODELS.iter().map(|model| self.on_disk(model)).sum();
+        let total = self.models.iter().map(|model| model.size).sum();
+        let downloaded = self.models.iter().map(|model| self.on_disk(model)).sum();
         let state = match inner
             .running
             .as_ref()
@@ -222,7 +233,8 @@ impl GroupingModels {
             downloaded,
             total,
             error: inner.error.clone(),
-            models: MODELS
+            models: self
+                .models
                 .iter()
                 .map(|model| self.model_status(model))
                 .collect(),
@@ -257,7 +269,7 @@ impl GroupingModels {
         // Unreadable settings can't name the picked model, so the default is in
         // use.
         let in_use = installed
-            && crate::read_config(&self.app)
+            && crate::read_config(&self.host)
                 .is_ok_and(|loaded| loaded.config.describing_model.as_ref() == Some(&source.link));
         Some(CustomStatus {
             state,
@@ -276,7 +288,7 @@ impl GroupingModels {
             .into_iter()
             .find(|path| path.is_file());
         ModelStatus {
-            name: model.name,
+            name: model.name.clone(),
             size: self.on_disk(model),
             path,
         }
@@ -291,7 +303,8 @@ impl GroupingModels {
             asked.store(RUN, Ordering::SeqCst);
         } else if !self.installed() {
             fs::create_dir_all(&self.folder).map_err(|e| e.to_string())?;
-            let left: u64 = MODELS
+            let left: u64 = self
+                .models
                 .iter()
                 .map(|model| model.size - self.on_disk(model))
                 .sum();
@@ -357,7 +370,8 @@ impl GroupingModels {
             }
         };
         let status = loop {
-            let result = MODELS
+            let result = self
+                .models
                 .iter()
                 .try_for_each(|model| self.fetch_default(model, asked, &mut progress));
             // Under the lock, so a resume can't slip in between deciding to stop and stopping.
@@ -388,8 +402,8 @@ impl GroupingModels {
         progress: &mut impl FnMut(),
     ) -> Result<(), Stopped> {
         let target = Target {
-            role: model.role,
-            url: model.url,
+            role: &model.role,
+            url: &model.url,
             size: model.size,
             file: self.file(model),
             partial: self.partial(model),
@@ -505,7 +519,7 @@ impl GroupingModels {
             ),
             false => None,
         };
-        crate::save_setting(&self.app, &SettingChange::DescribingModel(link))
+        crate::save_setting(&self.host, &SettingChange::DescribingModel(link))
             .map_err(|e| e.message)?;
         let status = self.status();
         self.send(&status);
@@ -525,10 +539,10 @@ impl GroupingModels {
 
     fn use_default_if_custom(&self) -> Result<(), String> {
         // Settings that can't be read can't name the picked model either.
-        let picked = crate::read_config(&self.app)
+        let picked = crate::read_config(&self.host)
             .is_ok_and(|loaded| loaded.config.describing_model.is_some());
         if picked {
-            crate::save_setting(&self.app, &SettingChange::DescribingModel(None))
+            crate::save_setting(&self.host, &SettingChange::DescribingModel(None))
                 .map_err(|e| e.message)?;
         }
         Ok(())
@@ -610,7 +624,7 @@ impl GroupingModels {
         core::write_atomically(&self.custom_folder().join(SOURCE_FILE), json.as_bytes())
             .map_err(|e| failed(&e))?;
         crate::save_setting(
-            &self.app,
+            &self.host,
             &SettingChange::DescribingModel(Some(source.link.clone())),
         )
         .map_err(|e| failed(&e.message))?;
@@ -654,7 +668,7 @@ impl GroupingModels {
     }
 
     fn file(&self, model: &Model) -> PathBuf {
-        self.folder.join(model.file_name)
+        self.folder.join(&model.file_name)
     }
 
     fn partial(&self, model: &Model) -> PathBuf {
@@ -662,7 +676,8 @@ impl GroupingModels {
     }
 
     fn delete_files(&self) -> io::Result<()> {
-        for path in MODELS
+        for path in self
+            .models
             .iter()
             .flat_map(|model| [self.file(model), self.partial(model)])
         {
@@ -675,8 +690,7 @@ impl GroupingModels {
     }
 
     fn send(&self, status: &Status) {
-        // No window to tell is fine: the download goes on.
-        let _ = self.app.emit(STATUS_EVENT, status);
+        (self.send)(status);
     }
 }
 
@@ -733,4 +747,264 @@ fn sha256(path: &Path, asked: &AtomicU8) -> io::Result<Option<String>> {
 /// Decimal units, as macOS and Windows show disk space.
 fn gigabytes(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / 1e9)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use files_cleaner_core::SystemTrash;
+
+    use super::*;
+    use crate::downloads::test_server::{Reply, Server};
+
+    fn hash(bytes: &[u8]) -> String {
+        Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn model(server: &Server, name: &str, bytes: &[u8]) -> Model {
+        Model {
+            role: format!("{name} model"),
+            name: name.to_string(),
+            file_name: format!("{name}.gguf"),
+            url: server.url(&format!("/{name}")),
+            size: bytes.len() as u64,
+            sha256: hash(bytes),
+        }
+    }
+
+    fn grouping_models(models: [Model; 2]) -> (tempfile::TempDir, Arc<GroupingModels>) {
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new(
+            dir.path().join("data"),
+            dir.path().join("home"),
+            // Never used: these tests trash nothing.
+            Arc::new(SystemTrash),
+        );
+        let folder = dir.path().join("models");
+        let grouping = GroupingModels::new(host, folder, models, Box::new(|_| {}));
+        (dir, Arc::new(grouping))
+    }
+
+    fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+        for _ in 0..1000 {
+            if done() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out waiting until {what}");
+    }
+
+    fn reading() -> Vec<u8> {
+        (0..64 * 1024).map(|i| (i % 251) as u8).collect()
+    }
+
+    const COMPARISON: &[u8] = b"comparison model bytes";
+
+    #[test]
+    fn both_models_download_and_are_then_installed() {
+        let bytes = reading();
+        let server = Server::start(vec![
+            ("/reading", Reply::file(&bytes)),
+            ("/comparison", Reply::file(COMPARISON)),
+        ]);
+        let (_dir, models) = grouping_models([
+            model(&server, "reading", &bytes),
+            model(&server, "comparison", COMPARISON),
+        ]);
+        assert_eq!(models.status().state, State::NotInstalled);
+
+        models.download().unwrap();
+        wait_until("installed", || models.status().state == State::Installed);
+
+        let (reading_file, comparison_file) = models.files(None).unwrap();
+        assert_eq!(fs::read(reading_file).unwrap(), bytes);
+        assert_eq!(fs::read(comparison_file).unwrap(), COMPARISON);
+        assert!(models.status().models.iter().all(|m| m
+            .path
+            .as_ref()
+            .is_some_and(|path| path.extension().unwrap() == "gguf")));
+    }
+
+    #[test]
+    fn a_paused_download_keeps_its_part_and_resumes_from_it() {
+        let bytes = reading();
+        let paced = Reply::File {
+            bytes: bytes.clone(),
+            ranges: true,
+            pace: Some(Duration::from_millis(5)),
+            cut_first_after: None,
+        };
+        let server = Server::start(vec![
+            ("/reading", paced),
+            ("/comparison", Reply::file(COMPARISON)),
+        ]);
+        let (_dir, models) = grouping_models([
+            model(&server, "reading", &bytes),
+            model(&server, "comparison", COMPARISON),
+        ]);
+
+        models.download().unwrap();
+        wait_until("some has come", || models.status().downloaded > 0);
+        assert_eq!(models.pause().state, State::Paused);
+        // Settled once the part stops growing, so the resume makes a new request.
+        let mut kept = 0;
+        wait_until("the part stops growing", || {
+            thread::sleep(Duration::from_millis(50));
+            let now = models.status().downloaded;
+            let settled = now == kept;
+            kept = now;
+            settled
+        });
+        assert!(kept > 0 && kept < bytes.len() as u64);
+
+        models.download().unwrap();
+        wait_until("installed", || models.status().state == State::Installed);
+
+        assert!(server.requests().contains(&format!("GET /reading {kept}")));
+        assert_eq!(fs::read(models.files(None).unwrap().0).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_damaged_download_is_deleted_and_reported() {
+        let server = Server::start(vec![
+            ("/reading", Reply::file(b"not what was pinned")),
+            ("/comparison", Reply::file(COMPARISON)),
+        ]);
+        let mut reading_model = model(&server, "reading", b"not what was pinned");
+        reading_model.sha256 = hash(b"the pinned file");
+        let (dir, models) =
+            grouping_models([reading_model, model(&server, "comparison", COMPARISON)]);
+
+        models.download().unwrap();
+        wait_until("it has failed", || models.status().error.is_some());
+
+        let status = models.status();
+        assert!(status.error.unwrap().contains("damaged"));
+        assert_eq!(status.state, State::NotInstalled);
+        assert!(!dir.path().join("models").join("reading.gguf.part").exists());
+    }
+
+    #[test]
+    fn a_dropped_download_keeps_its_part_and_says_so_then_resumes() {
+        let bytes = reading();
+        let dropped = Reply::File {
+            bytes: bytes.clone(),
+            ranges: true,
+            pace: None,
+            cut_first_after: Some(1000),
+        };
+        let server = Server::start(vec![
+            ("/reading", dropped),
+            ("/comparison", Reply::file(COMPARISON)),
+        ]);
+        let (_dir, models) = grouping_models([
+            model(&server, "reading", &bytes),
+            model(&server, "comparison", COMPARISON),
+        ]);
+
+        models.download().unwrap();
+        wait_until("it has failed", || models.status().error.is_some());
+        let failed = models.status();
+        assert_eq!(failed.state, State::Paused);
+        assert_eq!(failed.downloaded, 1000);
+
+        models.download().unwrap();
+        wait_until("installed", || models.status().state == State::Installed);
+        assert!(server.requests().contains(&"GET /reading 1000".to_string()));
+    }
+
+    #[test]
+    fn removing_deletes_the_installed_models() {
+        let server = Server::start(vec![
+            ("/reading", Reply::file(b"reading")),
+            ("/comparison", Reply::file(COMPARISON)),
+        ]);
+        let (dir, models) = grouping_models([
+            model(&server, "reading", b"reading"),
+            model(&server, "comparison", COMPARISON),
+        ]);
+        models.download().unwrap();
+        wait_until("installed", || models.status().state == State::Installed);
+
+        assert_eq!(models.remove().unwrap().state, State::NotInstalled);
+
+        assert_eq!(fs::read_dir(dir.path().join("models")).unwrap().count(), 0);
+    }
+
+    /// As a download stopped in an earlier launch leaves it: the link is a
+    /// Hugging Face one, but the file comes from the test server.
+    fn stopped_custom_download(models: &GroupingModels, url: String, size: u64, part: &[u8]) {
+        let source = Source {
+            link: "https://huggingface.co/someone/model/blob/main/picked.gguf".to_string(),
+            url,
+            file_name: "picked.gguf".to_string(),
+            size,
+            sha256: None,
+        };
+        fs::create_dir_all(models.custom_folder()).unwrap();
+        fs::write(
+            models.custom_folder().join(SOURCE_FILE),
+            serde_json::to_string(&source).unwrap(),
+        )
+        .unwrap();
+        fs::write(partial_of(&models.custom_file(&source)), part).unwrap();
+    }
+
+    #[test]
+    fn a_picked_model_that_cant_describe_a_file_is_resumed_then_refused_and_deleted() {
+        let picked = b"GGUF but not really a model".to_vec();
+        let server = Server::start(vec![("/picked", Reply::file(&picked))]);
+        let (_dir, models) = grouping_models([
+            model(&server, "reading", b"reading"),
+            model(&server, "comparison", COMPARISON),
+        ]);
+        stopped_custom_download(
+            &models,
+            server.url("/picked"),
+            picked.len() as u64,
+            &picked[..4],
+        );
+
+        models.download_custom(None).unwrap();
+        wait_until("it is refused", || models.status().custom_error.is_some());
+
+        let status = models.status();
+        assert!(status.custom_error.unwrap().contains("can't be used"));
+        assert!(status.custom.is_none());
+        assert!(!models.custom_folder().exists());
+        assert_eq!(server.requests(), ["GET /picked 4"]);
+        let settings = crate::read_config(&models.host).unwrap().config;
+        assert_eq!(settings.describing_model, None);
+    }
+
+    #[test]
+    fn cancelling_a_picked_models_download_deletes_it() {
+        let picked = reading();
+        let paced = Reply::File {
+            bytes: picked.clone(),
+            ranges: true,
+            pace: Some(Duration::from_millis(5)),
+            cut_first_after: None,
+        };
+        let server = Server::start(vec![("/picked", paced)]);
+        let (_dir, models) = grouping_models([
+            model(&server, "reading", b"reading"),
+            model(&server, "comparison", COMPARISON),
+        ]);
+        stopped_custom_download(&models, server.url("/picked"), picked.len() as u64, b"");
+
+        models.download_custom(None).unwrap();
+        wait_until("some has come", || {
+            models.status().custom.is_some_and(|c| c.downloaded > 0)
+        });
+        models.remove_custom().unwrap();
+
+        wait_until("its folder is gone", || !models.custom_folder().exists());
+        assert!(models.status().custom.is_none());
+    }
 }

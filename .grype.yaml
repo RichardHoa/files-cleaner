@@ -1,0 +1,44 @@
+# Matches anchore/scan-action reports that can't reach a user. Each entry says why, so it can be
+# dropped once the reason stops holding (a llama-cpp-2 bump, a feature turned on).
+ignore:
+  # Version-compare false positives: grype reads the fix as a date or commit it can't order
+  # against bNNNN, but the fixes are in the bundled commit d812350 (b11429), which is newer.
+  - vulnerability: CVE-2024-21802
+    package: { name: llama.cpp }
+    reason: GGUF bug fixed in January 2024; b11429 is far newer
+  - vulnerability: CVE-2024-21825
+    package: { name: llama.cpp }
+    reason: GGUF bug fixed in January 2024; b11429 is far newer
+  - vulnerability: CVE-2024-21836
+    package: { name: llama.cpp }
+    reason: GGUF bug fixed in January 2024; b11429 is far newer
+  - vulnerability: CVE-2024-23496
+    package: { name: llama.cpp }
+    reason: GGUF bug fixed in January 2024; b11429 is far newer
+  - vulnerability: CVE-2024-23605
+    package: { name: llama.cpp }
+    reason: GGUF bug fixed in January 2024; b11429 is far newer
+  - vulnerability: CVE-2025-53630
+    package: { name: llama.cpp }
+    reason: fix commit 26a48ad is an ancestor of the bundled d812350
+
+  # Code the app never builds or calls.
+  - vulnerability: CVE-2026-21869
+    package: { name: llama.cpp }
+    reason: llama-server only; llama-cpp-sys-2 builds with LLAMA_BUILD_SERVER=OFF
+  - vulnerability: CVE-2026-119052
+    package: { name: llama.cpp }
+    reason: ggml-rpc server only; GGML_RPC is off in llama-cpp-sys-2
+  - vulnerability: CVE-2026-118375
+    package: { name: llama.cpp }
+    reason: ggml-rpc RDMA transport only; GGML_RPC is off in llama-cpp-sys-2
+  - vulnerability: CVE-2026-137057
+    package: { name: llama.cpp }
+    reason: GBNF parser; every generate() call in grouping/src/llama.rs passes no grammar
+
+  # Reachable only through a custom model link, and grouping/src/gguf.rs turns away
+  # hrm_text files before llama.cpp opens them. Drop with that check once llama-cpp-2 ships
+  # llama.cpp b12556 or later (0.1.161 still bundles b11429).
+  - vulnerability: CVE-2026-133710
+    package: { name: llama.cpp }
+    reason: grouping/src/gguf.rs refuses hrm_text models until llama-cpp-2 bundles b12556

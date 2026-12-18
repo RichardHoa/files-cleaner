@@ -36,6 +36,10 @@ sha2 = "0.11.1"
 fs4 = "1.1.0"
 tauri-plugin-notification = "2"
 
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+tempfile = "3"
+
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

@@ -5,6 +5,7 @@
 
 mod card;
 mod cluster;
+mod gguf;
 mod kinds;
 mod llama;
 mod marks;

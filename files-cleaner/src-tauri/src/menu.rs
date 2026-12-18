@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 use tauri::menu::{IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Emitter, Manager, Window};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Window};
 
 const CONTEXT_PREFIX: &str = "context:";
 
@@ -37,12 +37,12 @@ fn literal(text: &str) -> String {
     text.replace('&', "&&")
 }
 
-pub struct MenuBar {
-    items: Vec<MenuItem<tauri::Wry>>,
-    recent: Submenu<tauri::Wry>,
-    scans: Submenu<tauri::Wry>,
-    move_to: Submenu<tauri::Wry>,
-    merge_into: Submenu<tauri::Wry>,
+pub struct MenuBar<R: Runtime> {
+    items: Vec<MenuItem<R>>,
+    recent: Submenu<R>,
+    scans: Submenu<R>,
+    move_to: Submenu<R>,
+    merge_into: Submenu<R>,
 }
 
 #[derive(Deserialize)]
@@ -181,9 +181,9 @@ fn send_click(app: &AppHandle, event: MenuEvent) {
 }
 
 #[tauri::command]
-pub fn set_menu_state(
-    app: AppHandle,
-    bar: tauri::State<'_, MenuBar>,
+pub fn set_menu_state<R: Runtime>(
+    app: AppHandle<R>,
+    bar: tauri::State<'_, MenuBar<R>>,
     state: MenuState,
 ) -> tauri::Result<()> {
     for (item, (id, _)) in bar.items.iter().zip(ITEMS) {
@@ -195,9 +195,9 @@ pub fn set_menu_state(
     fill(&app, &bar.merge_into, "mergeInto", &state.merge_into)
 }
 
-fn fill(
-    app: &AppHandle,
-    submenu: &Submenu<tauri::Wry>,
+fn fill<R: Runtime>(
+    app: &AppHandle<R>,
+    submenu: &Submenu<R>,
     list: &str,
     labels: &[String],
 ) -> tauri::Result<()> {
@@ -217,7 +217,10 @@ fn fill(
 }
 
 #[tauri::command]
-pub fn show_context_menu(window: Window, items: Vec<ContextItem>) -> tauri::Result<()> {
+pub fn show_context_menu<R: Runtime>(
+    window: Window<R>,
+    items: Vec<ContextItem>,
+) -> tauri::Result<()> {
     let menu = Menu::new(&window)?;
     for item in context_items(&window, &items, "")? {
         menu.append(item.as_ref())?;
@@ -227,40 +230,38 @@ pub fn show_context_menu(window: Window, items: Vec<ContextItem>) -> tauri::Resu
 
 /// Ids are places in the menu, "1.0" for a submenu's first, so the UI can find
 /// the action again.
-fn context_items(
-    window: &Window,
+fn context_items<R: Runtime>(
+    window: &Window<R>,
     items: &[ContextItem],
     parent: &str,
-) -> tauri::Result<Vec<Box<dyn IsMenuItem<tauri::Wry>>>> {
+) -> tauri::Result<Vec<Box<dyn IsMenuItem<R>>>> {
     items
         .iter()
         .enumerate()
-        .map(
-            |(index, item)| -> tauri::Result<Box<dyn IsMenuItem<tauri::Wry>>> {
-                let place = if parent.is_empty() {
-                    index.to_string()
-                } else {
-                    format!("{parent}.{index}")
-                };
-                if item.separator {
-                    return Ok(Box::new(PredefinedMenuItem::separator(window)?));
+        .map(|(index, item)| -> tauri::Result<Box<dyn IsMenuItem<R>>> {
+            let place = if parent.is_empty() {
+                index.to_string()
+            } else {
+                format!("{parent}.{index}")
+            };
+            if item.separator {
+                return Ok(Box::new(PredefinedMenuItem::separator(window)?));
+            }
+            if let Some(children) = &item.submenu {
+                let submenu = Submenu::new(window, literal(&item.label), item.enabled)?;
+                for child in context_items(window, children, &place)? {
+                    submenu.append(child.as_ref())?;
                 }
-                if let Some(children) = &item.submenu {
-                    let submenu = Submenu::new(window, literal(&item.label), item.enabled)?;
-                    for child in context_items(window, children, &place)? {
-                        submenu.append(child.as_ref())?;
-                    }
-                    return Ok(Box::new(submenu));
-                }
-                let shortcut = item.shortcut.as_deref().and_then(accelerator);
-                Ok(Box::new(MenuItem::with_id(
-                    window,
-                    format!("{CONTEXT_PREFIX}{place}"),
-                    literal(&item.label),
-                    item.enabled,
-                    shortcut,
-                )?))
-            },
-        )
+                return Ok(Box::new(submenu));
+            }
+            let shortcut = item.shortcut.as_deref().and_then(accelerator);
+            Ok(Box::new(MenuItem::with_id(
+                window,
+                format!("{CONTEXT_PREFIX}{place}"),
+                literal(&item.label),
+                item.enabled,
+                shortcut,
+            )?))
+        })
         .collect()
 }

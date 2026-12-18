@@ -16,7 +16,7 @@ use crate::card::{self, parse_card, prompt_id, Card, Chat};
 use crate::cluster::Vector;
 use crate::place::{self, Question};
 use crate::read::Content;
-use crate::{trace, Models};
+use crate::{gguf, trace, Models};
 
 /// Covers the prompt plus the card.
 const LLM_CONTEXT: u32 = 2048;
@@ -275,6 +275,7 @@ fn backend() -> Result<&'static LlamaBackend, String> {
 
 /// A GPU that fails still leaves the CPU.
 fn load(path: &Path) -> Result<Loaded, String> {
+    gguf::check_architecture(path)?;
     let backend = backend()?;
     let gpu = list_llama_ggml_backend_devices().into_iter().find(|d| {
         matches!(

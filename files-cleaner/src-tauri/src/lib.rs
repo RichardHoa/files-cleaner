@@ -12,17 +12,18 @@ mod menu;
 mod models;
 
 use files_cleaner_core::{
-    self as core, Config, DuplicateChoice, DuplicateGroup, DuplicateProgress, Plan, RecentScanRoot,
-    RunProgress, ScanProgress, ScanResult, SessionDetails, SessionPage, SettingChange,
-    SuggestedFolderChoice, Summary, SystemTrash,
+    self as core, Config, DuplicateChoice, DuplicateGroup, DuplicateProgress, OsTrash, Plan,
+    RecentScanRoot, RunProgress, ScanProgress, ScanResult, SessionDetails, SessionPage,
+    SettingChange, SuggestedFolderChoice, Summary, SystemTrash,
 };
 use files_cleaner_grouping::{self as grouping, CardStore, Grouping, LlamaModels};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, Runtime, State};
 use tauri_plugin_opener::OpenerExt;
 
 use models::GroupingModels;
+pub use models::Model;
 
 const SETTINGS_FILE_NAME: &str = "settings.json";
 const SESSIONS_FOLDER_NAME: &str = "sessions";
@@ -109,23 +110,45 @@ struct LoadedConfig {
     config: Config,
 }
 
-fn app_data_path(app: &AppHandle, name: &str) -> Result<PathBuf, CommandError> {
-    Ok(app
-        .path()
-        .app_data_dir()
-        .map_err(CommandError::new)?
-        .join(name))
+/// What the app keeps its data in and trashes through. Managed state, so tests
+/// can give it a temp folder and a fake Trash instead of the user's own.
+#[derive(Clone)]
+pub struct Host {
+    data: PathBuf,
+    home: PathBuf,
+    trash: Arc<dyn OsTrash + Send + Sync>,
 }
 
-fn settings_path(app: &AppHandle) -> Result<PathBuf, CommandError> {
-    app_data_path(app, SETTINGS_FILE_NAME)
+impl Host {
+    pub fn new(data: PathBuf, home: PathBuf, trash: Arc<dyn OsTrash + Send + Sync>) -> Self {
+        Host { data, home, trash }
+    }
+
+    fn system<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Self> {
+        Ok(Host::new(
+            app.path().app_data_dir()?,
+            app.path().home_dir()?,
+            Arc::new(SystemTrash),
+        ))
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.data.join(name)
+    }
+
+    fn settings(&self) -> PathBuf {
+        self.path(SETTINGS_FILE_NAME)
+    }
+
+    fn journal_dir(&self) -> PathBuf {
+        self.path(SESSIONS_FOLDER_NAME)
+    }
 }
 
 /// Read afresh, so every command sees the latest saved settings.
-fn read_config(app: &AppHandle) -> Result<LoadedConfig, CommandError> {
-    let path = settings_path(app)?;
-    let home = app.path().home_dir().map_err(CommandError::new)?;
-    match core::read_config(&path, &home) {
+fn read_config(host: &Host) -> Result<LoadedConfig, CommandError> {
+    let path = host.settings();
+    match core::read_config(&path, &host.home) {
         Ok(config) => Ok(LoadedConfig { path, config }),
         Err(e) => Err(CommandError {
             message: e.message,
@@ -137,41 +160,45 @@ fn read_config(app: &AppHandle) -> Result<LoadedConfig, CommandError> {
 }
 
 #[tauri::command]
-fn load_config(app: AppHandle) -> Result<LoadedConfig, CommandError> {
-    read_config(&app)
+fn load_config(host: State<'_, Host>) -> Result<LoadedConfig, CommandError> {
+    read_config(&host)
 }
 
 #[tauri::command]
-fn reset_settings(app: AppHandle) -> Result<LoadedConfig, CommandError> {
-    let path = settings_path(&app)?;
-    let home = app.path().home_dir().map_err(CommandError::new)?;
-    let config = core::reset_config(&path, &home).map_err(|e| CommandError::new(e.message))?;
+fn reset_settings(host: State<'_, Host>) -> Result<LoadedConfig, CommandError> {
+    let path = host.settings();
+    let config = core::reset_config(&path, &host.home).map_err(|e| CommandError::new(e.message))?;
     Ok(LoadedConfig { path, config })
 }
 
 #[tauri::command]
-fn change_setting(app: AppHandle, change: SettingChange) -> Result<LoadedConfig, CommandError> {
+fn change_setting(
+    host: State<'_, Host>,
+    change: SettingChange,
+) -> Result<LoadedConfig, CommandError> {
     // The describing model is switched only once it has passed its check.
     if matches!(change, SettingChange::DescribingModel(_)) {
         return Err(CommandError::new(
             "Pick the describing model under Advanced in Settings.",
         ));
     }
-    save_setting(&app, &change)
+    save_setting(&host, &change)
 }
 
-fn save_setting(app: &AppHandle, change: &SettingChange) -> Result<LoadedConfig, CommandError> {
-    let path = settings_path(app)?;
-    let home = app.path().home_dir().map_err(CommandError::new)?;
+fn save_setting(host: &Host, change: &SettingChange) -> Result<LoadedConfig, CommandError> {
+    let path = host.settings();
     let config =
-        core::save_config(&path, change, &home).map_err(|e| CommandError::new(e.message))?;
+        core::save_config(&path, change, &host.home).map_err(|e| CommandError::new(e.message))?;
     Ok(LoadedConfig { path, config })
 }
 
 /// A warning only: any folder can still be scanned.
 #[tauri::command]
-fn scan_root_warning(app: AppHandle, scan_root: PathBuf) -> Result<Option<String>, CommandError> {
-    let loaded = read_config(&app)?;
+fn scan_root_warning(
+    host: State<'_, Host>,
+    scan_root: PathBuf,
+) -> Result<Option<String>, CommandError> {
+    let loaded = read_config(&host)?;
     Ok(core::scan_root_warning(&scan_root, &loaded.config))
 }
 
@@ -179,7 +206,7 @@ fn scan_root_warning(app: AppHandle, scan_root: PathBuf) -> Result<Option<String
 /// the folder becomes a Recent Scan Root.
 #[tauri::command]
 async fn scan(
-    app: AppHandle,
+    host: State<'_, Host>,
     scans: State<'_, Scans>,
     scanning: State<'_, Scanning>,
     scan_root: PathBuf,
@@ -192,15 +219,12 @@ async fn scan(
         flag.cancel = Arc::new(AtomicBool::new(flag.cancelled == scan_id));
         Arc::clone(&flag.cancel)
     };
-    let loaded = read_config(&app)?;
+    let loaded = read_config(&host)?;
     // A list that can't be saved only loses the shortcut; the scan goes on.
-    let recorded = settings_path(&app).and_then(|store| {
-        core::record_recent_scan_root(&store, &scan_root).map_err(CommandError::new)
-    });
-    if let Err(e) = recorded {
-        eprintln!("Couldn't save the Recent Scan Roots: {}", e.message);
+    if let Err(e) = core::record_recent_scan_root(&host.settings(), &scan_root) {
+        eprintln!("Couldn't save the Recent Scan Roots: {e}");
     }
-    let journal_dir = journal_dir(&app)?;
+    let journal_dir = host.journal_dir();
     let walked = scan_root.clone();
     let result = blocking(move || {
         // Makes it busy, so nothing is undone into it while it's scanned (ADR-0015).
@@ -227,7 +251,7 @@ async fn scan(
 /// Kept, so reading leaves out the copies to trash.
 #[tauri::command]
 async fn find_duplicates(
-    app: AppHandle,
+    host: State<'_, Host>,
     scans: State<'_, Scans>,
     scanning: State<'_, Scanning>,
     scan_root: PathBuf,
@@ -235,7 +259,7 @@ async fn find_duplicates(
 ) -> Result<Vec<DuplicateGroup>, CommandError> {
     // The scan's flag: a Cancel that came in since the scan ended stops this too.
     let cancel = Arc::clone(&scanning.0.lock().unwrap().cancel);
-    let rule = read_config(&app)?.config.default_copy_rule;
+    let rule = read_config(&host)?.config.default_copy_rule;
     let scan = open_scan(&scans, &scan_root)?;
     let searched = Arc::clone(&scan);
     let groups = blocking(move || {
@@ -268,14 +292,10 @@ fn cancel_scan(scanning: State<'_, Scanning>, scan_id: u64) {
     }
 }
 
-fn journal_dir(app: &AppHandle) -> Result<PathBuf, CommandError> {
-    app_data_path(app, SESSIONS_FOLDER_NAME)
-}
-
 /// The Plan is kept, so a run refused as Busy can be retried.
 #[tauri::command]
 async fn run_plan(
-    app: AppHandle,
+    host: State<'_, Host>,
     scans: State<'_, Scans>,
     running: State<'_, Running>,
     scan_root: PathBuf,
@@ -284,7 +304,8 @@ async fn run_plan(
     on_progress: Channel<RunProgress>,
 ) -> Result<Summary, CommandError> {
     let cancel = Arc::clone(running.0.lock().unwrap().entry(run_id).or_default());
-    let journal_dir = journal_dir(&app)?;
+    let journal_dir = host.journal_dir();
+    let trash = Arc::clone(&host.trash);
     let plan = scans
         .0
         .lock()
@@ -299,7 +320,7 @@ async fn run_plan(
             &plan,
             &approved,
             &journal_dir,
-            &SystemTrash,
+            &*trash,
             &stopped,
             |progress| {
                 let _ = on_progress.send(progress);
@@ -326,18 +347,19 @@ fn cancel_run(running: State<'_, Running>, run_id: u64) -> bool {
 /// Progress is reported the way a Run reports it. There is no Cancel.
 #[tauri::command]
 async fn undo(
-    app: AppHandle,
+    host: State<'_, Host>,
     session_id: String,
     operation_ids: Option<Vec<String>>,
     on_progress: Channel<RunProgress>,
 ) -> Result<Summary, CommandError> {
-    let journal_dir = journal_dir(&app)?;
+    let journal_dir = host.journal_dir();
+    let trash = Arc::clone(&host.trash);
     blocking(move || {
         core::undo_with_progress(
             &session_id,
             operation_ids.as_deref(),
             &journal_dir,
-            &SystemTrash,
+            &*trash,
             |progress| {
                 let _ = on_progress.send(progress);
             },
@@ -348,18 +370,19 @@ async fn undo(
 
 #[tauri::command]
 async fn redo_operations(
-    app: AppHandle,
+    host: State<'_, Host>,
     session_id: String,
     operation_ids: Vec<String>,
     on_progress: Channel<RunProgress>,
 ) -> Result<Summary, CommandError> {
-    let journal_dir = journal_dir(&app)?;
+    let journal_dir = host.journal_dir();
+    let trash = Arc::clone(&host.trash);
     blocking(move || {
         core::redo_with_progress(
             &session_id,
             &operation_ids,
             &journal_dir,
-            &SystemTrash,
+            &*trash,
             |progress| {
                 let _ = on_progress.send(progress);
             },
@@ -370,18 +393,19 @@ async fn redo_operations(
 
 #[tauri::command]
 async fn retry_operations(
-    app: AppHandle,
+    host: State<'_, Host>,
     session_id: String,
     operation_ids: Vec<String>,
     on_progress: Channel<RunProgress>,
 ) -> Result<Summary, CommandError> {
-    let journal_dir = journal_dir(&app)?;
+    let journal_dir = host.journal_dir();
+    let trash = Arc::clone(&host.trash);
     blocking(move || {
         core::retry_with_progress(
             &session_id,
             &operation_ids,
             &journal_dir,
-            &SystemTrash,
+            &*trash,
             |progress| {
                 let _ = on_progress.send(progress);
             },
@@ -391,39 +415,46 @@ async fn retry_operations(
 }
 
 #[tauri::command]
-fn session_details(app: AppHandle, session_id: String) -> Result<SessionDetails, CommandError> {
-    core::session_details(&session_id, &journal_dir(&app)?).map_err(CommandError::new)
+fn session_details(
+    host: State<'_, Host>,
+    session_id: String,
+) -> Result<SessionDetails, CommandError> {
+    core::session_details(&session_id, &host.journal_dir()).map_err(CommandError::new)
 }
 
 #[tauri::command]
-fn list_sessions(app: AppHandle, offset: usize, limit: usize) -> Result<SessionPage, CommandError> {
-    core::list_sessions(&journal_dir(&app)?, offset, limit).map_err(CommandError::new)
+fn list_sessions(
+    host: State<'_, Host>,
+    offset: usize,
+    limit: usize,
+) -> Result<SessionPage, CommandError> {
+    core::list_sessions(&host.journal_dir(), offset, limit).map_err(CommandError::new)
 }
 
 #[tauri::command]
-fn delete_all_sessions(app: AppHandle) -> Result<usize, CommandError> {
-    core::delete_all_sessions(&journal_dir(&app)?).map_err(CommandError::new)
+fn delete_all_sessions(host: State<'_, Host>) -> Result<usize, CommandError> {
+    core::delete_all_sessions(&host.journal_dir()).map_err(CommandError::new)
 }
 
 /// The config, Rules, onboarding and Grouping Models stay.
 #[tauri::command]
-fn forget_all_files(app: AppHandle) -> Result<(), CommandError> {
-    let cards = app_data_path(&app, CARDS_FOLDER_NAME)?;
+fn forget_all_files(host: State<'_, Host>) -> Result<(), CommandError> {
+    let cards = host.path(CARDS_FOLDER_NAME);
     let records = core::FileRecords {
-        journal_dir: &journal_dir(&app)?,
-        settings: &settings_path(&app)?,
+        journal_dir: &host.journal_dir(),
+        settings: &host.settings(),
     };
     core::forget_all_files(&records, || clear_cards(cards)).map_err(CommandError::new)
 }
 
 #[tauri::command]
-fn recent_scan_roots(app: AppHandle) -> Result<Vec<RecentScanRoot>, CommandError> {
-    Ok(core::recent_scan_roots(&settings_path(&app)?))
+fn recent_scan_roots(host: State<'_, Host>) -> Result<Vec<RecentScanRoot>, CommandError> {
+    Ok(core::recent_scan_roots(&host.settings()))
 }
 
 #[tauri::command]
-fn remove_recent_scan_root(app: AppHandle, scan_root: PathBuf) -> Result<(), CommandError> {
-    core::remove_recent_scan_root(&settings_path(&app)?, &scan_root).map_err(CommandError::new)
+fn remove_recent_scan_root(host: State<'_, Host>, scan_root: PathBuf) -> Result<(), CommandError> {
+    core::remove_recent_scan_root(&host.settings(), &scan_root).map_err(CommandError::new)
 }
 
 fn open_scan(scans: &Scans, scan_root: &Path) -> Result<Arc<ScanResult>, CommandError> {
@@ -468,7 +499,7 @@ fn without_copies(scans: &Scans, scan_root: &Path) -> Result<ScanResult, Command
 }
 
 /// Optional: without PDFium or OCR's files, PDFs are read by name.
-fn bundled(app: &AppHandle, path: &str) -> Option<PathBuf> {
+fn bundled<R: Runtime>(app: &AppHandle<R>, path: &str) -> Option<PathBuf> {
     let path = app.path().resource_dir().ok()?.join(path);
     path.exists().then_some(path)
 }
@@ -537,12 +568,12 @@ fn rule_overlaps(rules: Vec<core::Rule>) -> Vec<Option<usize>> {
 /// By code alone and so at once: shown while the rest are read.
 #[tauri::command]
 async fn rule_folders(
-    app: AppHandle,
+    host: State<'_, Host>,
     scans: State<'_, Scans>,
     models: State<'_, Arc<GroupingModels>>,
     scan_root: PathBuf,
 ) -> Result<Grouping, CommandError> {
-    let rules = read_config(&app)?.config.rules;
+    let rules = read_config(&host)?.config.rules;
     let scan = without_copies(&scans, &scan_root)?;
     // Their files wait for the models, if they're installed.
     let by_meaning = models.installed();
@@ -553,8 +584,8 @@ async fn rule_folders(
 /// Without `read`, it groups as if stopped before the first file. Copies
 /// trashed by default are left out (ADR 0007).
 #[tauri::command]
-async fn analyse_loose_files(
-    app: AppHandle,
+async fn analyse_loose_files<R: Runtime>(
+    app: AppHandle<R>,
     scans: State<'_, Scans>,
     analysing: State<'_, Analysing>,
     models: State<'_, Arc<GroupingModels>>,
@@ -570,7 +601,10 @@ async fn analyse_loose_files(
         .unwrap()
         .insert(scan_root.clone(), Arc::clone(&cancel));
     let stop = Arc::new(AtomicBool::new(!read));
-    let config = read_config(&app)?.config;
+    let host = app
+        .try_state::<Host>()
+        .ok_or_else(|| CommandError::new("The app hasn't started yet"))?;
+    let config = read_config(&host)?.config;
     let settings = config.grouping;
     let rules = config.rules;
     let scan = without_copies(&scans, &scan_root)?;
@@ -584,7 +618,7 @@ async fn analyse_loose_files(
     let (llm, embedding) = models
         .files(config.describing_model.as_deref())
         .map_err(CommandError::new)?;
-    let store = CardStore::open(app_data_path(&app, CARDS_FOLDER_NAME)?);
+    let store = CardStore::open(host.path(CARDS_FOLDER_NAME));
     let pdfium = bundled(&app, PDFIUM_LIBRARY);
     let tessdata = bundled(&app, TESSDATA_FOLDER);
     let analysis = blocking(move || {
@@ -613,7 +647,7 @@ async fn analyse_loose_files(
 /// Hashes every file, so it can take a while; `cancel_analysis` stops it.
 #[tauri::command]
 async fn files_to_read(
-    app: AppHandle,
+    host: State<'_, Host>,
     scans: State<'_, Scans>,
     analysing: State<'_, Analysing>,
     models: State<'_, Arc<GroupingModels>>,
@@ -628,12 +662,12 @@ async fn files_to_read(
     if !models.installed() {
         return Ok(0);
     }
-    let config = read_config(&app)?.config;
+    let config = read_config(&host)?.config;
     let (llm, embedding) = models
         .files(config.describing_model.as_deref())
         .map_err(CommandError::new)?;
     let scan = without_copies(&scans, &scan_root)?;
-    let store = CardStore::open(app_data_path(&app, CARDS_FOLDER_NAME)?);
+    let store = CardStore::open(host.path(CARDS_FOLDER_NAME));
     blocking(move || {
         // Never loaded: only their names are needed, to find the stored cards.
         let models = LlamaModels::new(&llm, &embedding);
@@ -659,8 +693,8 @@ fn cancel_analysis(analysing: State<'_, Analysing>, scan_root: PathBuf) {
 
 /// Traces of earlier analyses go too.
 #[tauri::command]
-fn clear_grouping_cards(app: AppHandle) -> Result<(), CommandError> {
-    clear_cards(app_data_path(&app, CARDS_FOLDER_NAME)?).map_err(CommandError::new)
+fn clear_grouping_cards(host: State<'_, Host>) -> Result<(), CommandError> {
+    clear_cards(host.path(CARDS_FOLDER_NAME)).map_err(CommandError::new)
 }
 
 fn clear_cards(folder: PathBuf) -> std::io::Result<()> {
@@ -671,6 +705,7 @@ fn clear_cards(folder: PathBuf) -> std::io::Result<()> {
 /// Kept for `run_plan`: each pane's approval is built just before it runs.
 #[tauri::command]
 async fn build_review_plan(
+    host: State<'_, Host>,
     scans: State<'_, Scans>,
     scan_root: PathBuf,
     duplicates: Vec<DuplicateChoice>,
@@ -678,10 +713,10 @@ async fn build_review_plan(
 ) -> Result<Plan, CommandError> {
     let scan = open_scan(&scans, &scan_root)?;
     let planned = Arc::clone(&scan);
+    let trash = Arc::clone(&host.trash);
     // Finding names already taken, and emptied folders, reads the disk.
     let plan =
-        blocking(move || core::build_review_plan(&planned, &SystemTrash, &duplicates, &folders))
-            .await?;
+        blocking(move || core::build_review_plan(&planned, &*trash, &duplicates, &folders)).await?;
     keep_plan(&scans, &scan_root, &scan, &plan);
     Ok(plan)
 }
@@ -689,18 +724,18 @@ async fn build_review_plan(
 /// Kept for `run_plan`, like a review Plan.
 #[tauri::command]
 async fn build_emptied_folders_plan(
+    host: State<'_, Host>,
     scans: State<'_, Scans>,
     scan_root: PathBuf,
     folders: Vec<PathBuf>,
 ) -> Result<Plan, CommandError> {
     let scan = open_scan(&scans, &scan_root)?;
     let planned = Arc::clone(&scan);
+    let trash = Arc::clone(&host.trash);
     // Whether each is still empty reads the disk.
     let plan = blocking(move || {
         Ok::<_, std::convert::Infallible>(core::build_emptied_folders_plan(
-            &planned,
-            &SystemTrash,
-            &folders,
+            &planned, &*trash, &folders,
         ))
     })
     .await?;
@@ -723,8 +758,8 @@ fn keep_plan(scans: &Scans, scan_root: &Path, scan: &Arc<ScanResult>, plan: &Pla
 
 /// Only a file of its Scan, so the UI can't open just any path.
 #[tauri::command]
-fn open_file(
-    app: AppHandle,
+fn open_file<R: Runtime>(
+    app: AppHandle<R>,
     scans: State<'_, Scans>,
     scan_root: PathBuf,
     path: PathBuf,
@@ -743,13 +778,14 @@ fn open_file(
 
 /// Only a path the app knows of, so the UI can't open just any path.
 #[tauri::command]
-fn open_session_file(
-    app: AppHandle,
+fn open_session_file<R: Runtime>(
+    app: AppHandle<R>,
+    host: State<'_, Host>,
     session_id: String,
     operation_id: String,
 ) -> Result<(), CommandError> {
     let details =
-        core::session_details(&session_id, &journal_dir(&app)?).map_err(CommandError::new)?;
+        core::session_details(&session_id, &host.journal_dir()).map_err(CommandError::new)?;
     let op = details
         .operations
         .into_iter()
@@ -835,14 +871,14 @@ struct Onboarding {
 }
 
 #[tauri::command]
-fn onboarding(app: AppHandle) -> Result<Onboarding, CommandError> {
+fn onboarding(host: State<'_, Host>) -> Result<Onboarding, CommandError> {
     // Unreadable is the same as nothing seen: the introduction shows again.
-    Ok(core::read_section(&settings_path(&app)?, "onboarding").unwrap_or_default())
+    Ok(core::read_section(&host.settings(), "onboarding").unwrap_or_default())
 }
 
 #[tauri::command]
-fn save_onboarding(app: AppHandle, onboarding: Onboarding) -> Result<(), CommandError> {
-    core::save_section(&settings_path(&app)?, "onboarding", onboarding).map_err(CommandError::new)
+fn save_onboarding(host: State<'_, Host>, onboarding: Onboarding) -> Result<(), CommandError> {
+    core::save_section(&host.settings(), "onboarding", onboarding).map_err(CommandError::new)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -853,59 +889,30 @@ struct ReadingPace {
 }
 
 #[tauri::command]
-fn reading_pace(app: AppHandle) -> Result<Option<f64>, CommandError> {
+fn reading_pace(host: State<'_, Host>) -> Result<Option<f64>, CommandError> {
     // Unreadable is the same as no history: the estimate starts over.
-    let saved: Option<ReadingPace> = core::read_section(&settings_path(&app)?, "readingPace");
+    let saved: Option<ReadingPace> = core::read_section(&host.settings(), "readingPace");
     Ok(saved.map(|pace| pace.seconds_per_file))
 }
 
 #[tauri::command]
-fn save_reading_pace(app: AppHandle, seconds_per_file: f64) -> Result<(), CommandError> {
+fn save_reading_pace(host: State<'_, Host>, seconds_per_file: f64) -> Result<(), CommandError> {
     core::save_section(
-        &settings_path(&app)?,
+        &host.settings(),
         "readingPace",
         ReadingPace { seconds_per_file },
     )
     .map_err(CommandError::new)
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    // For tuning the grouping: prompts hold file contents, so only while
-    // developing (`prompts/` is ignored by git).
-    #[cfg(debug_assertions)]
-    grouping::trace_to(concat!(env!("CARGO_MANIFEST_DIR"), "/../prompts"));
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init())
+/// The commands and the state they share, without the menu, plugins or
+/// [`start`], so tests can build the same app on a mock runtime.
+pub fn with_commands<R: Runtime>(builder: tauri::Builder<R>) -> tauri::Builder<R> {
+    builder
         .manage(Scans::default())
         .manage(Analysing::default())
         .manage(Scanning::default())
         .manage(Running::default())
-        .setup(|app| {
-            if std::env::args().any(|arg| arg == SELF_CHECK_FLAG) {
-                let code = match self_check(app.handle()) {
-                    Ok(()) => {
-                        eprintln!("self-check passed");
-                        0
-                    }
-                    Err(problem) => {
-                        eprintln!("self-check failed: {problem}");
-                        1
-                    }
-                };
-                std::process::exit(code);
-            }
-            let data = app.path().app_data_dir()?;
-            if let Err(e) = core::move_old_settings(&data.join(SETTINGS_FILE_NAME)) {
-                eprintln!("Couldn't move the old settings files: {e}");
-            }
-            let folder = data.join(MODELS_FOLDER_NAME);
-            app.manage(Arc::new(GroupingModels::new(app.handle().clone(), folder)));
-            menu::install(app.handle())?;
-            Ok(())
-        })
         .invoke_handler(tauri::generate_handler![
             load_config,
             change_setting,
@@ -952,6 +959,57 @@ pub fn run() {
             menu::set_menu_state,
             menu::show_context_menu
         ])
+}
+
+/// The Grouping Models download into `host`'s data folder.
+pub fn start<R: Runtime>(app: &AppHandle<R>, host: Host, models: [Model; 2]) {
+    let folder = host.path(MODELS_FOLDER_NAME);
+    let events = app.clone();
+    let send = move |status: &models::Status| {
+        // No window to tell is fine: the download goes on.
+        let _ = events.emit(models::STATUS_EVENT, status);
+    };
+    app.manage(Arc::new(GroupingModels::new(
+        host.clone(),
+        folder,
+        models,
+        Box::new(send),
+    )));
+    app.manage(host);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // For tuning the grouping: prompts hold file contents, so only while
+    // developing (`prompts/` is ignored by git).
+    #[cfg(debug_assertions)]
+    grouping::trace_to(concat!(env!("CARGO_MANIFEST_DIR"), "/../prompts"));
+    with_commands(tauri::Builder::default())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            if std::env::args().any(|arg| arg == SELF_CHECK_FLAG) {
+                let code = match self_check(app.handle()) {
+                    Ok(()) => {
+                        eprintln!("self-check passed");
+                        0
+                    }
+                    Err(problem) => {
+                        eprintln!("self-check failed: {problem}");
+                        1
+                    }
+                };
+                std::process::exit(code);
+            }
+            let host = Host::system(app.handle())?;
+            if let Err(e) = core::move_old_settings(&host.settings()) {
+                eprintln!("Couldn't move the old settings files: {e}");
+            }
+            start(app.handle(), host, models::default_models());
+            menu::install(app.handle())?;
+            Ok(())
+        })
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

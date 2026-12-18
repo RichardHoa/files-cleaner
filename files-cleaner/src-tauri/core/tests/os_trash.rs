@@ -8,7 +8,9 @@ use common::{
     build_plan, drop_outcomes, empty_config, journal_dir, real_path, run, scan_root, undo, write,
     FakeTrash,
 };
-use files_cleaner_core::{self as core, scan, session_details, OperationState, Plan, Reason};
+use files_cleaner_core::{
+    self as core, scan, session_details, NoteKind, OperationState, Plan, Reason,
+};
 
 fn folder_with_copies(root: &Path) {
     for (path, secs) in [
@@ -174,6 +176,7 @@ fn a_folder_with_no_trash_is_blocked_in_the_plan_and_skipped_with_a_note_at_run_
 
     assert!(dir.path().join("a/copy.txt").exists());
     assert_eq!(summary.skipped.len(), 1);
+    assert_eq!(summary.skipped[0].note_kind, Some(NoteKind::TrashRefused));
     assert_eq!(summary.done.len(), 1);
 }
 
@@ -225,4 +228,29 @@ fn an_old_journal_still_undoes_from_its_recorded_destination() {
     assert_eq!(undone.done.len(), 1, "{undone:?}");
     assert_eq!(fs::read_to_string(&source).unwrap(), "old");
     assert!(!held.exists());
+}
+
+#[test]
+fn an_old_journals_trash_cut_short_after_it_reached_its_holding_folder_can_still_be_undone() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let id = "2026-01-01_00-00-00-000Z";
+    let root = real_path(dir.path());
+    let held = write(&root, &format!("Files Cleaner Trash/{id}/a/x.txt"), "old");
+    let source = root.join("a/x.txt");
+    // No outcome: the crash came right after the move.
+    let records = [
+        serde_json::json!({ "id": id, "scanRoot": root, "trashDestination": "holdingFolder", "startedAt": 0 }),
+        serde_json::json!({
+            "record": "operation", "operationId": "op", "kind": "trash", "source": source, "destination": held,
+            "planned": { "size": 3, "modified": 0, "isPackage": false },
+        }),
+    ];
+    let lines: String = records.iter().map(|r| format!("{r}\n")).collect();
+    fs::write(journal.path().join(format!("{id}.jsonl")), lines).unwrap();
+
+    let undone = undo(id, journal.path()).unwrap();
+
+    assert_eq!(undone.done.len(), 1, "{undone:?}");
+    assert_eq!(fs::read_to_string(&source).unwrap(), "old");
 }
