@@ -15,7 +15,9 @@ targets = [
 unmaintained = "workspace"
 yanked = "deny"
 # Each entry: { id = "RUSTSEC-YYYY-NNNN", reason = "why it can't reach users, or what we wait for" }
-ignore = []
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, not vulnerable; pdfium-render keeps it in the tree whatever grouping/src/rules.rs uses, so moving that to jiff waits until pdfium-render does" },
+]
 
 [licenses]
 # Exactly the licenses Cargo.lock needs today, so a crate with a new one fails until someone allows it.

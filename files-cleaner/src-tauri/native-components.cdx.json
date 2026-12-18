@@ -19,34 +19,34 @@
       "type": "library",
       "bom-ref": "native:sqlite",
       "name": "SQLite",
-      "version": "3.54.1",
+      "version": "3.55.0",
       "description": "Amalgamation bundled inside the libsqlite3-sys crate (rusqlite's `bundled` feature): SQLITE_VERSION in its sqlite3/sqlite3.h.",
       "licenses": [{ "license": { "id": "blessing" } }],
-      "purl": "pkg:generic/sqlite@3.54.1",
-      "cpe": "cpe:2.3:a:sqlite:sqlite:3.54.1:*:*:*:*:*:*:*",
-      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "libsqlite3-sys@0.40.0" }]
+      "purl": "pkg:generic/sqlite@3.55.0",
+      "cpe": "cpe:2.3:a:sqlite:sqlite:3.55.0:*:*:*:*:*:*:*",
+      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "libsqlite3-sys@0.41.0" }]
     },
     {
       "type": "library",
       "bom-ref": "native:tesseract",
       "name": "Tesseract",
-      "version": "5.5.2",
-      "description": "Built from source by the tesseract-rs crate: TESSERACT_URL in its build.rs.",
+      "version": "5.5.5",
+      "description": "Built from source by the tesseract-rs crate: TESSERACT_VERSION in its build.rs.",
       "licenses": [{ "license": { "id": "Apache-2.0" } }],
-      "purl": "pkg:github/tesseract-ocr/tesseract@5.5.2",
-      "cpe": "cpe:2.3:a:tesseract_ocr_project:tesseract_ocr:5.5.2:*:*:*:*:*:*:*",
-      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "tesseract-rs@0.4.0" }]
+      "purl": "pkg:github/tesseract-ocr/tesseract@5.5.5",
+      "cpe": "cpe:2.3:a:tesseract_ocr_project:tesseract_ocr:5.5.5:*:*:*:*:*:*:*",
+      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "tesseract-rs@0.6.1" }]
     },
     {
       "type": "library",
       "bom-ref": "native:leptonica",
       "name": "Leptonica",
       "version": "1.87.0",
-      "description": "Built from source by the tesseract-rs crate: LEPTONICA_URL in its build.rs.",
+      "description": "Built from source by the tesseract-rs crate: LEPTONICA_VERSION in its build.rs.",
       "licenses": [{ "license": { "id": "BSD-2-Clause" } }],
       "purl": "pkg:github/danbloomberg/leptonica@1.87.0",
       "cpe": "cpe:2.3:a:leptonica:leptonica:1.87.0:*:*:*:*:*:*:*",
-      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "tesseract-rs@0.4.0" }]
+      "properties": [{ "name": "files-cleaner:pinned-by-crate", "value": "tesseract-rs@0.6.1" }]
     },
     {
       "type": "library",
