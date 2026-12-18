@@ -10,6 +10,10 @@ const WINDOWS_RESERVED: &[&str] = &[
 
 const MAX_CHARS: usize = 100;
 
+/// ext4 caps a name at 255 bytes, and 100 characters of CJK or emoji go past
+/// it; the gap below 255 is room for a clash suffix like ` (12)`.
+const MAX_BYTES: usize = 240;
+
 /// `None` if nothing is left.
 pub fn safe_folder_name(name: &str) -> Option<String> {
     let kept: String = name
@@ -24,7 +28,16 @@ pub fn safe_folder_name(name: &str) -> Option<String> {
     {
         safe.insert(stem.len(), '_');
     }
-    let safe = trimmed(&safe.chars().take(MAX_CHARS).collect::<String>());
+    let mut bytes = 0;
+    let cut: String = safe
+        .chars()
+        .take(MAX_CHARS)
+        .take_while(|c| {
+            bytes += c.len_utf8();
+            bytes <= MAX_BYTES
+        })
+        .collect();
+    let safe = trimmed(&cut);
     (!safe.is_empty()).then_some(safe)
 }
 

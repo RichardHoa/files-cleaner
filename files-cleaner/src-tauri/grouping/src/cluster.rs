@@ -137,3 +137,24 @@ pub fn centroid<'a>(vectors: impl IntoIterator<Item = &'a Vector>) -> Option<Vec
     }
     sum.map(normalized)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// cos = 0.8 between the two.
+    fn two_files() -> Vec<Vector> {
+        vec![vec![1.0, 0.0], vec![0.8, 0.6]]
+    }
+
+    #[test]
+    fn two_files_group_only_when_their_similarity_clears_the_threshold() {
+        let threshold_just_under = cluster(&two_files(), |_, _| false, 0.799, 2);
+        let threshold_just_over = cluster(&two_files(), |_, _| false, 0.801, 2);
+
+        assert_eq!(threshold_just_under.groups, [vec![0, 1]]);
+        assert!(threshold_just_under.ungrouped.is_empty());
+        assert!(threshold_just_over.groups.is_empty());
+        assert_eq!(threshold_just_over.ungrouped, [0, 1]);
+    }
+}
