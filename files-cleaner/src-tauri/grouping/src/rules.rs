@@ -344,3 +344,39 @@ pub fn existing_folder(root: &Path, name: &str) -> Option<PathBuf> {
                 .map(|child| child.path())
         })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn how() -> impl Strategy<Value = NameHow> {
+        prop_oneof![
+            Just(NameHow::Contains),
+            Just(NameHow::StartsWith),
+            Just(NameHow::EndsWith),
+            Just(NameHow::Is),
+            Just(NameHow::Pattern),
+        ]
+    }
+
+    /// Mostly wildcards and the characters `fold` changes, so patterns match
+    /// and fold in odd ways.
+    fn text() -> impl Strategy<Value = String> {
+        prop_oneof![any::<String>(), "[*?a-zA-Z._ đĐé\u{301}-]{0,10}"]
+    }
+
+    proptest! {
+        #[test]
+        fn a_rule_name_pattern_of_any_text_is_matched_without_panicking(
+            how in how(),
+            words in prop::collection::vec(text(), 0..3),
+            name in text(),
+        ) {
+            name_fits(&NameMatch { how, words: words.clone() }, &name);
+            for word in &words {
+                pattern_matches(word, &name);
+            }
+        }
+    }
+}

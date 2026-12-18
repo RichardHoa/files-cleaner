@@ -182,4 +182,47 @@ mod tests {
             assert_eq!(parse(reply, &question), expected, "{case}");
         }
     }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn question() -> impl Strategy<Value = Question> {
+            let folder = ("[a-zA-Z /.*\"-]{0,8}", any::<bool>())
+                .prop_map(|(name, existing)| choice(&name, existing));
+            prop::collection::vec(folder, 0..=CHOICES).prop_map(|folders| Question {
+                file_name: "notes.pdf".to_string(),
+                card: Card::default(),
+                folders,
+            })
+        }
+
+        /// Often a folder's own label with noise around it, so replies that
+        /// name a folder are common.
+        fn reply_to(question: Question) -> impl Strategy<Value = (Question, String)> {
+            let labels: Vec<String> = question.folders.iter().map(label).collect();
+            let named = proptest::sample::select(if labels.is_empty() {
+                vec![String::new()]
+            } else {
+                labels
+            });
+            let reply = prop_oneof![
+                any::<String>(),
+                (named, "[ \"'`*.:\\n-]{0,3}", "[ \"'`*.:\\n-]{0,3}")
+                    .prop_map(|(name, before, after)| format!("{before}{name}{after}")),
+            ];
+            (Just(question), reply)
+        }
+
+        proptest! {
+            #[test]
+            fn a_placement_reply_of_any_text_gives_a_valid_folder_or_none(
+                (question, reply) in question().prop_flat_map(reply_to)
+            ) {
+                if let Some(index) = parse(&reply, &question) {
+                    prop_assert!(index < question.folders.len(), "{index} of {}", question.folders.len());
+                }
+            }
+        }
+    }
 }

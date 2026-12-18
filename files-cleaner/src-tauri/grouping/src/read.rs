@@ -542,4 +542,34 @@ mod tests {
             assert!(!content.scanned, "{name}");
         }
     }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Built from the pieces the strippers look for, so their edge cases
+        /// come up: comments, hidden tags, unclosed tags and entities.
+        fn markup() -> impl Strategy<Value = String> {
+            let piece = prop_oneof![
+                Just("<!--".to_string()),
+                Just("-->".to_string()),
+                "</?(script|style|p|br|div|w:t|a:p|si)[ a-z=\"/]{0,4}>?",
+                "&(#[xX]?[0-9a-fA-F]{0,9}|amp|lt|nbsp|[a-z]{0,10});?",
+                "[<>&;é漢 a-zA-Z]{0,4}",
+            ];
+            prop_oneof![
+                any::<String>(),
+                prop::collection::vec(piece, 0..24).prop_map(|pieces| pieces.concat()),
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn html_and_xml_of_any_text_are_stripped_without_panicking(text in markup()) {
+                strip_html(&text);
+                strip_xml(&text, &mut String::new());
+                decode_entities(&text);
+            }
+        }
+    }
 }

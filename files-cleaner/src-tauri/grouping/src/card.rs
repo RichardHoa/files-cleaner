@@ -179,4 +179,36 @@ mod tests {
             assert_eq!(parse_card(reply), expected, "{case}");
         }
     }
+
+    mod properties {
+        use super::*;
+        use proptest::prelude::*;
+
+        /// Mostly JSON-shaped, so the parser gets past finding the braces.
+        fn reply() -> impl Strategy<Value = String> {
+            prop_oneof![
+                any::<String>(),
+                "[{}\\[\\]\":, a-z0-9\\\\]{0,40}",
+                (
+                    "[a-z ]{0,6}",
+                    "(topic|type|summary)",
+                    ".{0,12}",
+                    "[ }\\]]{0,2}"
+                )
+                    .prop_map(|(before, key, value, end)| format!(
+                        "{before}{{\"{key}\":{value}{end}"
+                    )),
+            ]
+        }
+
+        proptest! {
+            #[test]
+            fn a_card_reply_of_any_text_is_read_without_panicking(reply in reply()) {
+                let card = parse_card(&reply);
+                for field in [&card.topic, &card.kind, &card.summary] {
+                    prop_assert_eq!(field.trim(), field.as_str());
+                }
+            }
+        }
+    }
 }
