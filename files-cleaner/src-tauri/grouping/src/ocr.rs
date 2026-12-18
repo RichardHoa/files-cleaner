@@ -1,5 +1,5 @@
 //! For PDFs with no text layer or a garbled one. Runs in the PDF child process
-//! (`read::pdf_child_main`), as Tesseract can crash.
+//! (`pdf::pdf_child_main`), as Tesseract can crash.
 
 use std::path::Path;
 

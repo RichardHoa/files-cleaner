@@ -3,6 +3,7 @@ mod common;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -2531,4 +2532,47 @@ fn forgetting_all_files_is_refused_while_a_session_runs() {
     assert!(matches!(refused, Err(SessionError::Busy)), "{refused:?}");
     assert_eq!(all_sessions(&journal).len(), 1);
     assert_eq!(recent_scan_roots(&settings).len(), 1);
+}
+
+#[test]
+fn forgetting_all_files_keeps_the_sessions_when_the_cards_cant_be_cleared() {
+    let dir = messy_folder();
+    let data = journal_dir();
+    let journal = data.path().join("sessions");
+    let plan = plan_for(dir.path());
+    run(&plan, &all_ids(&plan), &journal).unwrap();
+    let settings = data.path().join("settings.json");
+
+    let failed = forget_all_files(
+        &FileRecords {
+            journal_dir: &journal,
+            settings: &settings,
+        },
+        || Err(io::Error::other("card store locked")),
+    );
+
+    assert!(matches!(failed, Err(SessionError::Io(_))), "{failed:?}");
+    assert_eq!(all_sessions(&journal).len(), 1);
+}
+
+#[test]
+fn forgetting_all_files_touches_nothing_when_the_settings_cant_be_saved() {
+    let dir = messy_folder();
+    let data = journal_dir();
+    let journal = data.path().join("sessions");
+    let plan = plan_for(dir.path());
+    run(&plan, &all_ids(&plan), &journal).unwrap();
+    let settings = data.path().join("settings.json");
+    fs::create_dir(&settings).unwrap();
+
+    let failed = forget_all_files(
+        &FileRecords {
+            journal_dir: &journal,
+            settings: &settings,
+        },
+        || panic!("the cards must stay"),
+    );
+
+    assert!(failed.is_err());
+    assert_eq!(all_sessions(&journal).len(), 1);
 }

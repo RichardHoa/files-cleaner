@@ -17,11 +17,11 @@ cargo llvm-cov clean --workspace
 
 # Summary for each file
 cargo llvm-cov -p files-cleaner-core -p files-cleaner-grouping --summary-only \
-  --ignore-filename-regex '(bin/bench-scan|grouping/src/(llama|ocr|trace)\.rs)'
+  --ignore-filename-regex '(bin/bench-scan|grouping/src/(llama|ocr|pdf|trace)\.rs)'
 
 # HTML report: open target/llvm-cov/html/index.html and look for red lines
 cargo llvm-cov -p files-cleaner-core -p files-cleaner-grouping --html \
-  --ignore-filename-regex '(bin/bench-scan|grouping/src/(llama|ocr|trace)\.rs)'
+  --ignore-filename-regex '(bin/bench-scan|grouping/src/(llama|ocr|pdf|trace)\.rs)'
 ```
 
 Three things to know:
@@ -39,23 +39,25 @@ Three things to know:
 | 3. Out of scope | llama.rs, ocr.rs, trace.rs, bin/bench-scan | 355 | 3.7% |
 | All | | 6,133 | 75.3% |
 
-## Results (17 Dec 2026)
+## Results (18 Dec 2026)
 
-Measured after tickets #47–#51, with the gaps closed in #52. "Red lines" counts every copy of a generic function together, as the HTML report does. The System Trash code counts as covered when CI's `system_trash` step passes. It passed on the last CI run, at `fcc7421`.
+Measured after the PDF child process moved to `pdf.rs` (now tier 3) and new tests for `config.rs` and `forget.rs`. "Red lines" counts every copy of a generic function together, as the HTML report does. The System Trash code counts as covered when CI's `system_trash` step passes. It passed on macOS and Linux at `c3eaacd`.
 
 The two measures count lines differently, so each has its own line count.
 
 | Tier | Table lines | Table | Red-line lines | Red lines |
 |---|---|---|---|---|
-| 1. File operations, measured locally | 1,956 | 94.1% | 1,840 | 95.1% |
-| 1. File operations, System Trash run on CI | 1,956 | 96.4% | 1,840 | **97.1%** |
-| 2. Planning and grouping | 4,123 | 90.9% | 3,751 | **91.3%** |
+| 1. File operations, measured locally | 1,956 | 93.9% | 1,840 | 94.8% |
+| 1. File operations, System Trash run on CI | 1,956 | 96.1% | 1,840 | **96.8%** |
+| 2. Planning and grouping | 3,957 | 94.8% | 3,594 | **95.3%** |
 | 3. Out of scope | excluded | | | |
-| Tiers 1 and 2, measured locally | 6,079 | 92.0% | 5,591 | 92.6% |
+| Tiers 1 and 2, measured locally | 5,913 | 94.5% | 5,434 | 95.1% |
+
+Tier 1 is 0.3 points under its target only because SQLite's busy retry (`database.rs` 34–39) was red on this run. It was green on 17 Dec, when the same code measured 97.1%. Tier 2 has 157 fewer red-line lines, mostly the PDF code now in tier 3, and rose from 91.3% to 95.3%.
 
 Every red tier-1 line left is on the accepted-misses list: `Display` text (`journal.rs` 108–119), Windows-only paths (`protection/mod.rs` 79–89 and 196–200, `atomic_file.rs` 66), cross-disk moves (`executor.rs` 1003–1006), `unreachable!` (`journal.rs` 271), OS errors (`executor.rs` 238, 277, 457, 580, 675 and 728; `journal.rs` 148, 160, 172, 197, 202, 238, 262, 402, 441 and 504; `sessions.rs` 161 and 230; `database.rs` 83; `atomic_file.rs` 42), paths with no folder or name (`executor.rs` 950, `journal.rs` 211, `atomic_file.rs` 34), races (`journal.rs` 315–318 and 503), SQLite's busy retry (`database.rs` 34–39, red on most runs), and tool artifacts (`database.rs` 69).
 
-The table shows tier 1 below 97% (96.4%), and that gap is entirely generic copies. To raise the table number, one test would have to run every path through a single closure type. That checks no extra behavior, so it wasn't done.
+The table shows tier 1 at 96.1%, and apart from the busy retry the gap is generic copies. To raise the table number, one test would have to run every path through a single closure type. That checks no extra behavior, so it wasn't done.
 
 ## Targets
 
@@ -63,7 +65,7 @@ The table shows tier 1 below 97% (96.4%), and that gap is entirely generic copie
 |---|---|---|
 | 1. File operations | **≥ 97% lines.** Every Run, Undo, Redo, Retry and Cancel path has a test. | A bug here loses or damages user files. |
 | 2. Planning and grouping | **≥ 85% lines** | A bug gives a wrong plan, but the user reviews it before anything moves. |
-| 3. Model, OCR, tracing, bench | **None.** Excluded from the report. | They need real model files, pdfium or tesseract. A test would only check our mock. |
+| 3. Model, PDF, OCR, tracing, bench | **None.** Excluded from the report. | They need real model files, pdfium or tesseract. A test would only check our mock. |
 | App crate (`src-tauri/src`) | **None** | Tauri glue. Thin wrappers over core, already tested through core. |
 
 ### Misses we accept
@@ -78,7 +80,8 @@ These lines stay red, and that's fine:
 - **Paths with no folder or no name**: `executor.rs` `free_destination`, `journal.rs` `open_lock` and `atomic_file.rs` `write_atomically` with a bare name. The app only passes absolute paths to files inside a folder.
 - **Races with another program**: `Journals::reopen` of a Session gone since it was read just before (`journal.rs` 315–318), and `remove_if_there` finding the file already gone (`journal.rs` 503).
 - **SQLite's busy retry** in `open_database` (`database.rs` 34–39): reached only when SQLite gives up at once instead of waiting (seen on Windows). `many_opening_a_new_database_at_once_migrate_it_once` reaches it on some runs only, and holding a reader open doesn't, so it's red on most runs.
-- **Reading PDFs in a child process** (`grouping/src/read.rs` `pdf_text`, `pdf_child_main`, `pdf_child`): they need pdfium and tesseract, as tier 3 does. This is most of what keeps `read.rs` at 73%.
+- **Reading PDFs**: the child process lives in `grouping/src/pdf.rs`, excluded as tier 3, since it needs pdfium and tesseract. Only the call into it stays red in `read.rs` (`read`'s `"pdf"` arm with a pdfium path).
+- **serde_json errors with no position** (`config.rs` `json_error` when `line == 0`): parsing text always gives a position.
 - **Coverage-tool artifacts**: the `matches!(` line of `is_damaged` (`database.rs` 69) shows 0 though the function runs.
 
 ---

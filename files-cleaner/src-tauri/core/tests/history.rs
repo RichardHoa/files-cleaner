@@ -61,6 +61,20 @@ fn busy_scan_root_finds_a_locked_folder_above_a_path_and_none_when_free() {
 }
 
 #[test]
+#[cfg(windows)]
+fn busy_scan_root_sees_a_lock_whether_the_path_has_the_long_form_or_not() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let long = fs::canonicalize(dir.path()).unwrap();
+    assert!(long.to_string_lossy().starts_with(r"\\?\"), "{long:?}");
+    let _held = lock_scan_root(journal.path(), &real_path(dir.path())).unwrap();
+
+    let busy = busy_scan_root(journal.path(), &long.join("file.txt")).unwrap();
+
+    assert_eq!(busy, Some(long));
+}
+
+#[test]
 fn undoing_an_unknown_or_malformed_session_id_says_there_is_no_such_session() {
     let journal = journal_dir();
     for id in ["2020-01-01_00-00-00-000Z", "../journal", ""] {

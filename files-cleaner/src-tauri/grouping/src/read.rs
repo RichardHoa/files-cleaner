@@ -1,12 +1,9 @@
 //! Files are only ever opened for reading.
 
-use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
 use std::io::Read;
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
 
-use crate::{ocr, trace};
+use crate::pdf;
 
 #[derive(Debug, Clone)]
 pub struct Content {
@@ -21,16 +18,7 @@ pub struct Content {
 /// reading aren't used.
 pub const READER_VERSION: u32 = 4;
 
-const MAX_CHARS: usize = 2000;
-const PDF_TIMEOUT: Duration = Duration::from_secs(10);
-/// The rest of the document is never decoded.
-const PDF_PAGES: i32 = 3;
-const OCR_TIMEOUT: Duration = Duration::from_secs(45);
-/// OCR takes a second or more per page.
-const OCR_PAGES: i32 = 2;
-/// Pixels per point (216 dpi), capped by `OCR_MAX_PIXELS` on a side.
-const OCR_SCALE: f32 = 3.0;
-const OCR_MAX_PIXELS: i32 = 3000;
+pub(crate) const MAX_CHARS: usize = 2000;
 
 const PLAIN_TEXT: &[&str] = &[
     "txt", "md", "markdown", "csv", "tsv", "json", "xml", "log", "yaml", "yml", "toml", "ini",
@@ -38,10 +26,6 @@ const PLAIN_TEXT: &[&str] = &[
     "swift", "c", "h", "cc", "cpp", "hpp", "cs", "go", "rb", "php", "sh", "zsh", "bash", "ps1",
     "sql", "css", "scss", "r", "m", "lua", "dart", "scala", "svelte", "vue", "ipynb",
 ];
-
-/// Below this share the text layer is garbled, as when a font maps glyphs to
-/// the wrong characters ("Collocations" reads `.;!!;)7°—;J©`).
-const PDF_PLAIN_WORDS: f32 = 0.5;
 
 /// So a zip bomb can't exhaust memory.
 const MAX_XML_BYTES: u64 = 4 * 1024 * 1024;
@@ -91,66 +75,32 @@ pub fn read(path: &Path, name: &str, pdfium: Option<&Path>, tessdata: Option<&Pa
         .rsplit_once('.')
         .map(|(_, e)| e.to_lowercase())
         .unwrap_or_default();
-    let pdf = ext == "pdf";
-    let inside = match ext.as_str() {
-        "pdf" => pdfium.and_then(|pdfium| pdf_text(pdfium, path, PdfReading::TextLayer, None)),
-        "docx" | "pptx" | "xlsx" => office_text(path, &ext),
-        "html" | "htm" => html_text(path),
-        _ if PLAIN_TEXT.contains(&ext.as_str()) => plain_text(path),
-        _ => None,
+    let (body, scanned) = match ext.as_str() {
+        "pdf" => pdfium.map_or((String::new(), false), |pdfium| {
+            pdf::read(pdfium, path, tessdata)
+        }),
+        "docx" | "pptx" | "xlsx" => (prose(office_text(path, &ext)), false),
+        "html" | "htm" => (prose(html_text(path)), false),
+        _ if PLAIN_TEXT.contains(&ext.as_str()) => (prose(plain_text(path)), false),
+        _ => (String::new(), false),
     };
-    let (file_name, name) = (name.to_string(), name_words(name));
-    let clean = |text: String| truncate(&collapse_whitespace(&text), MAX_CHARS);
-    let readable = |body: &str| body.chars().filter(|c| c.is_alphabetic()).count() >= 20;
-    let Some(body) = inside.map(clean) else {
-        return Content {
-            name,
-            file_name,
-            body: String::new(),
-            scanned: false,
-        };
-    };
-    let has_text = readable(&body);
-    if has_text && (!pdf || plain_word_share(&body) >= PDF_PLAIN_WORDS) {
-        return Content {
-            name,
-            file_name,
-            body,
-            scanned: false,
-        };
-    }
-    if !pdf {
-        return Content {
-            name,
-            file_name,
-            body: String::new(),
-            scanned: false,
-        };
-    }
-    // Next to no text means pages of images; garbled text still shows right.
-    // Both can be read as pictures.
-    match pdfium
-        .zip(tessdata)
-        .and_then(|(pdfium, tessdata)| pdf_text(pdfium, path, PdfReading::Ocr, Some(tessdata)))
-        .map(clean)
-    {
-        Some(body) if readable(&body) => Content {
-            name,
-            file_name,
-            body,
-            scanned: false,
-        },
-        _ => Content {
-            name,
-            file_name,
-            body: String::new(),
-            scanned: !has_text,
-        },
+    Content {
+        name: name_words(name),
+        file_name: name.to_string(),
+        body,
+        scanned,
     }
 }
 
+/// Empty when too little of it is words to be worth reading.
+pub(crate) fn prose(text: Option<String>) -> String {
+    text.map(|text| truncate(&collapse_whitespace(&text), MAX_CHARS))
+        .filter(|body| body.chars().filter(|c| c.is_alphabetic()).count() >= 20)
+        .unwrap_or_default()
+}
+
 /// Dates and amounts count as plain, so `.,:/-` is allowed between digits.
-fn plain_word_share(text: &str) -> f32 {
+pub(crate) fn plain_word_share(text: &str) -> f32 {
     let words: Vec<&str> = text.split_whitespace().collect();
     let plain = words
         .iter()
@@ -195,189 +145,11 @@ fn collapse_whitespace(text: &str) -> String {
         .join("\n")
 }
 
-fn truncate(text: &str, max_chars: usize) -> String {
+pub(crate) fn truncate(text: &str, max_chars: usize) -> String {
     match text.char_indices().nth(max_chars) {
         Some((i, _)) => text[..i].to_string(),
         None => text.to_string(),
     }
-}
-
-const PDF_POLL: Duration = Duration::from_millis(20);
-
-#[derive(Clone, Copy)]
-enum PdfReading {
-    TextLayer,
-    Ocr,
-}
-
-impl PdfReading {
-    fn flag(self) -> &'static str {
-        match self {
-            PdfReading::TextLayer => "--read-pdf",
-            PdfReading::Ocr => "--ocr-pdf",
-        }
-    }
-
-    fn timeout(self) -> Duration {
-        match self {
-            PdfReading::TextLayer => PDF_TIMEOUT,
-            PdfReading::Ocr => OCR_TIMEOUT,
-        }
-    }
-}
-
-/// PDFium and Tesseract are C++ and can crash or hang on odd files, so a child
-/// process runs them and can be killed.
-fn pdf_text(
-    pdfium: &Path,
-    path: &Path,
-    reading: PdfReading,
-    tessdata: Option<&Path>,
-) -> Option<String> {
-    let mut child = Command::new(std::env::current_exe().ok()?)
-        .arg(reading.flag())
-        .arg(pdfium)
-        .arg(path)
-        .args(tessdata)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        // Piped only when tracing reads it.
-        .stderr(if trace::enabled() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .spawn()
-        .ok()?;
-    let started = Instant::now();
-    // The output is capped well under a pipe's buffer, so the child never
-    // blocks while we wait.
-    let outcome = loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => break "done",
-            Ok(Some(_)) | Err(_) => break "failed",
-            Ok(None) if started.elapsed() >= reading.timeout() => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break "timed out";
-            }
-            Ok(None) => std::thread::sleep(PDF_POLL),
-        }
-    };
-    if let Some(mut stderr) = child.stderr.take() {
-        let mut steps = String::new();
-        let _ = stderr.read_to_string(&mut steps);
-        let steps: String = steps.lines().map(|l| format!("    {l}\n")).collect();
-        trace::time(&format!(
-            "  {}: {outcome} after {}\n{steps}",
-            reading.flag(),
-            trace::secs(started.elapsed())
-        ));
-    }
-    if outcome != "done" {
-        return None;
-    }
-    let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
-    Some(text)
-}
-
-/// `main` must call this first: the app is its own PDF child.
-pub fn pdf_child_main() -> Option<i32> {
-    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let reading = [PdfReading::TextLayer, PdfReading::Ocr]
-        .into_iter()
-        .find(|r| args.get(1).is_some_and(|a| a == r.flag()))?;
-    let (Some(pdfium), Some(path)) = (args.get(2), args.get(3)) else {
-        return Some(1);
-    };
-    let tessdata = args.get(4).map(Path::new);
-    // A crash here only ends this process; the parent sees a failure.
-    Some(
-        match pdf_child(Path::new(pdfium), Path::new(path), reading, tessdata) {
-            Ok(()) => 0,
-            Err(_) => 1,
-        },
-    )
-}
-
-/// As each step ends, so the parent sees how far a child it killed got.
-fn pdf_child(
-    pdfium: &Path,
-    path: &Path,
-    reading: PdfReading,
-    tessdata: Option<&Path>,
-) -> Result<(), String> {
-    let step = Instant::now();
-    let pdfium = Pdfium::new(Pdfium::bind_to_library(pdfium).map_err(|e| e.to_string())?);
-    // Seekable, not read into memory: PDFium reads only the pages asked for, so
-    // a 2 GB PDF costs about what a 2 MB one does.
-    let doc = pdfium
-        .load_pdf_from_file(path, None)
-        .map_err(|e| e.to_string())?;
-    let pages = doc.pages();
-    eprintln!(
-        "load PDFium and open ({} pages): {}",
-        pages.len(),
-        trace::secs(step.elapsed())
-    );
-    let render = PdfRenderConfig::new()
-        .scale_page_by_factor(OCR_SCALE)
-        .set_maximum_width(OCR_MAX_PIXELS)
-        .set_maximum_height(OCR_MAX_PIXELS);
-    let (count, ocr) = match reading {
-        PdfReading::TextLayer => (PDF_PAGES, None),
-        PdfReading::Ocr => {
-            let step = Instant::now();
-            let ocr = tessdata
-                .and_then(ocr::Reader::new)
-                .ok_or("no OCR languages")?;
-            eprintln!("load Tesseract: {}", trace::secs(step.elapsed()));
-            (OCR_PAGES, Some(ocr))
-        }
-    };
-    let mut text = String::new();
-    for index in 0..pages.len().min(count) {
-        let step = Instant::now();
-        let page = pages.get(index).map_err(|e| e.to_string())?;
-        match reading {
-            PdfReading::TextLayer => {
-                text.push_str(&page.text().map_err(|e| e.to_string())?.all());
-                eprintln!(
-                    "page {}: text layer {}",
-                    index + 1,
-                    trace::secs(step.elapsed())
-                );
-            }
-            PdfReading::Ocr => {
-                let bitmap = page
-                    .render_with_config(&render)
-                    .map_err(|e| e.to_string())?;
-                eprintln!(
-                    "page {}: render {}x{} {}",
-                    index + 1,
-                    bitmap.width(),
-                    bitmap.height(),
-                    trace::secs(step.elapsed())
-                );
-                let step = Instant::now();
-                let image = ocr::Page {
-                    width: bitmap.width() as u32,
-                    height: bitmap.height() as u32,
-                    rgba: bitmap.as_rgba_bytes(),
-                };
-                let ocr = ocr.as_ref().ok_or("no OCR")?;
-                text.push_str(&ocr.recognize(&image).ok_or("OCR failed")?);
-                eprintln!("page {}: OCR {}", index + 1, trace::secs(step.elapsed()));
-            }
-        }
-        text.push('\n');
-        if text.chars().count() >= MAX_CHARS {
-            break;
-        }
-    }
-    print!("{}", truncate(&text, MAX_CHARS));
-    Ok(())
 }
 
 fn plain_text(path: &Path) -> Option<String> {
@@ -755,6 +527,7 @@ mod tests {
             ),
             ("noextension", Some(prose.as_bytes()), ""),
             ("broken.docx", Some(CORRUPT_ZIP), ""),
+            ("notes.pdf", Some(prose.as_bytes()), ""),
             ("missing.txt", None, ""),
         ];
         let dir = tempfile::tempdir().unwrap();

@@ -244,7 +244,11 @@ fn saving_one_setting_keeps_the_others_and_other_sections_as_written() {
     .unwrap();
     let home = Path::new("/Users/me");
     // A path is only full on Windows with a drive letter.
-    let backup = if cfg!(windows) { r"D:\Backup" } else { "/Volumes/Backup" };
+    let backup = if cfg!(windows) {
+        r"D:\Backup"
+    } else {
+        "/Volumes/Backup"
+    };
 
     save_config(
         &path,
@@ -314,4 +318,107 @@ fn an_error_on_the_line_a_config_section_starts_is_placed_by_its_column_in_the_f
 
     let column = text.find(r#""Keep""#).unwrap() + 1;
     assert_eq!((err.line, err.column), (Some(1), Some(column)));
+}
+
+#[test]
+fn a_never_touch_path_of_just_a_tilde_is_the_home_folder() {
+    let config = load_config(r#"{ "neverTouch": ["~"] }"#, Path::new("/Users/me")).unwrap();
+
+    assert_eq!(config.never_touch, [PathBuf::from("/Users/me")]);
+}
+
+#[test]
+fn a_describing_model_that_is_not_one_hugging_face_file_is_rejected_with_its_line() {
+    let err = error("{\n  \"describingModel\": \"https://example.com/model.gguf\"\n}");
+
+    assert!(err.message.contains("Hugging Face"), "{}", err.message);
+    assert_eq!((err.line, err.column), (Some(2), Some(22)));
+}
+
+#[test]
+fn a_broken_sorting_rule_is_rejected_at_the_sorting_rules_section() {
+    let rule = Rule {
+        enabled: true,
+        words: None,
+        matches: RuleMatch {
+            extensions: vec![" ".into()],
+            ..RuleMatch::default()
+        },
+        group_by: GroupBy::Folder {
+            name: "Stuff".into(),
+            date: DateField::Changed,
+        },
+    };
+    let text = format!(
+        "{{\n  \"notifications\": true,\n  \"sortingRules\": [{}]\n}}",
+        serde_json::to_string(&rule).unwrap()
+    );
+
+    let err = error(&text);
+
+    assert!(err.message.contains("extensions"), "{}", err.message);
+    assert_eq!((err.line, err.column), (Some(3), Some(3)));
+}
+
+#[test]
+fn the_existing_folder_threshold_is_saved_as_written() {
+    let folder = scan_root();
+    let path = folder.path().join("settings.json");
+    let home = Path::new("/Users/me");
+
+    let config = save_config(
+        &path,
+        &SettingChange::ExistingFolderThreshold(Some(0.73)),
+        home,
+    )
+    .unwrap();
+
+    assert_eq!(config.grouping.existing_folder_threshold, 0.73);
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!({ "config": { "grouping": { "existingFolderThreshold": 0.73 } } })
+    );
+}
+
+#[test]
+fn clearing_the_describing_model_and_the_rules_removes_their_keys() {
+    let folder = scan_root();
+    let path = folder.path().join("settings.json");
+    let home = Path::new("/Users/me");
+    let link = "https://huggingface.co/owner/repo/resolve/main/model.gguf".to_string();
+    let rule = Rule {
+        enabled: true,
+        words: None,
+        matches: RuleMatch {
+            extensions: vec!["dmg".into()],
+            ..RuleMatch::default()
+        },
+        group_by: GroupBy::Folder {
+            name: "Installers".into(),
+            date: DateField::Changed,
+        },
+    };
+    save_config(&path, &SettingChange::Notifications(true), home).unwrap();
+    let set = save_config(
+        &path,
+        &SettingChange::DescribingModel(Some(link.clone())),
+        home,
+    )
+    .unwrap();
+    save_config(&path, &SettingChange::Rules(vec![rule]), home).unwrap();
+    assert_eq!(set.describing_model, Some(link));
+
+    save_config(&path, &SettingChange::DescribingModel(None), home).unwrap();
+    let cleared = save_config(&path, &SettingChange::Rules(Vec::new()), home).unwrap();
+
+    assert_eq!(cleared.describing_model, None);
+    assert!(cleared.rules.is_empty());
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved,
+        serde_json::json!({ "config": { "notifications": true } })
+    );
 }
