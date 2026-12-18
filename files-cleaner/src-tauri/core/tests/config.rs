@@ -243,13 +243,12 @@ fn saving_one_setting_keeps_the_others_and_other_sections_as_written() {
     )
     .unwrap();
     let home = Path::new("/Users/me");
+    // A path is only full on Windows with a drive letter.
+    let backup = if cfg!(windows) { r"D:\Backup" } else { "/Volumes/Backup" };
 
     save_config(
         &path,
-        &SettingChange::NeverTouch(vec![
-            PathBuf::from("/Users/me/Keep"),
-            PathBuf::from("/Volumes/Backup"),
-        ]),
+        &SettingChange::NeverTouch(vec![PathBuf::from("/Users/me/Keep"), PathBuf::from(backup)]),
         home,
     )
     .unwrap();
@@ -261,7 +260,7 @@ fn saving_one_setting_keeps_the_others_and_other_sections_as_written() {
         serde_json::json!({
             "recentScanRoots": ["/Users/me/Downloads"],
             "config": {
-                "neverTouch": ["~/Keep", "/Volumes/Backup"],
+                "neverTouch": ["~/Keep", backup],
                 "defaultCopyRule": "oldest",
                 "grouping": { "smallestFolder": 4 }
             }
