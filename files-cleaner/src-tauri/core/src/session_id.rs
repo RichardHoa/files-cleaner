@@ -47,3 +47,73 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
     let year = yoe + era * 400 + i64::from(month <= 2);
     (year, month, day)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn id_at(millis: u64) -> String {
+        candidates(UNIX_EPOCH + Duration::from_millis(millis))
+            .next()
+            .unwrap()
+    }
+
+    fn is_leap(year: i64) -> bool {
+        (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+    }
+
+    fn days_in(year: i64, month: u32) -> u32 {
+        match month {
+            2 if is_leap(year) => 29,
+            2 => 28,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        }
+    }
+
+    /// Checked day by day against the calendar rules, not against a copy of the
+    /// formula.
+    #[test]
+    fn every_day_from_1970_to_2400_follows_the_day_before_it() {
+        let mut expected = (1970, 1, 1);
+        for days in 0..158_000 {
+            assert_eq!(civil_from_days(days), expected, "day {days}");
+            let (year, month, day) = expected;
+            expected = if day < days_in(year, month) {
+                (year, month, day + 1)
+            } else if month < 12 {
+                (year, month + 1, 1)
+            } else {
+                (year + 1, 1, 1)
+            };
+        }
+    }
+
+    #[test]
+    fn ids_across_a_day_month_or_year_edge_name_both_sides_and_sort_by_time() {
+        let cases = [
+            (0, "1970-01-01_00-00-00-000Z", "1970-01-01_00-00-00-001Z"),
+            (
+                1_709_164_799_999,
+                "2024-02-28_23-59-59-999Z",
+                "2024-02-29_00-00-00-000Z",
+            ),
+            (
+                1_735_689_599_999,
+                "2024-12-31_23-59-59-999Z",
+                "2025-01-01_00-00-00-000Z",
+            ),
+            (
+                4_107_542_399_999,
+                "2100-02-28_23-59-59-999Z",
+                "2100-03-01_00-00-00-000Z",
+            ),
+        ];
+        for (millis, before, after) in cases {
+            let (earlier, later) = (id_at(millis), id_at(millis + 1));
+            assert_eq!((earlier.as_str(), later.as_str()), (before, after));
+            assert!(earlier < later, "{earlier} sorts before {later}");
+        }
+    }
+}

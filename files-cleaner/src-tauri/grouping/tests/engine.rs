@@ -2087,3 +2087,223 @@ fn a_group_is_named_by_a_topic_only_when_at_least_two_files_share_it() {
         "three is over two"
     );
 }
+
+/// The Meaning folders "Thesis" and "Research" sit on their own axes, so a
+/// file's similarity to each is set by `file` alone.
+struct ScoredModels {
+    file: Vector,
+    asked: Vec<String>,
+}
+
+impl Models for ScoredModels {
+    fn card_model_id(&self) -> String {
+        "scored-card".to_string()
+    }
+
+    fn embedding_model_id(&self) -> String {
+        "scored-embedding".to_string()
+    }
+
+    fn card(&mut self, content: &Content) -> Result<Card, String> {
+        Ok(Card {
+            topic: String::new(),
+            kind: "notes".to_string(),
+            summary: content.body.clone(),
+        })
+    }
+
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vector>, String> {
+        Ok(texts
+            .iter()
+            .map(|t| {
+                let t = t.to_lowercase();
+                if t.contains("thesis") {
+                    vec![1.0, 0.0, 0.0]
+                } else if t.contains("research") {
+                    vec![0.0, 1.0, 0.0]
+                } else {
+                    self.file.clone()
+                }
+            })
+            .collect())
+    }
+
+    fn place(&mut self, question: &Question) -> Result<Option<usize>, String> {
+        self.asked.push(question.file_name.clone());
+        Ok(question.folders.iter().position(|f| f.name == "Research"))
+    }
+
+    fn device(&self) -> Option<String> {
+        None
+    }
+}
+
+fn scoring(thesis: f32, research: f32) -> Vector {
+    vec![
+        thesis,
+        research,
+        (1.0 - thesis * thesis - research * research).sqrt(),
+    ]
+}
+
+/// The Grouping, the files the LLM was asked about, and the draft's path.
+fn sorted_by_meaning(file: Vector, rule: Rule) -> (Grouping, Vec<String>, PathBuf) {
+    let dir = scan_folder();
+    fs::write(
+        dir.path().join("draft.txt"),
+        "A rough draft of chapter two.",
+    )
+    .unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(dir.path());
+    let mut models = ScoredModels {
+        file,
+        asked: Vec::new(),
+    };
+    let grouping = grouped(
+        &scan,
+        &CardStore::open(store_dir.path()),
+        &[rule],
+        &mut models,
+        &AtomicBool::new(false),
+    );
+    (grouping, models.asked, scan.root.join("draft.txt"))
+}
+
+fn thesis_only() -> Rule {
+    rule(
+        RuleMatch::default(),
+        GroupBy::Meaning {
+            folders: vec![MeaningFolder {
+                name: "Thesis".into(),
+                description: None,
+            }],
+        },
+    )
+}
+
+#[test]
+fn a_file_joins_a_meaning_folder_from_a_similarity_of_one_half_and_stays_just_under_it() {
+    let (grouping, _, draft) = sorted_by_meaning(scoring(0.51, 0.0), thesis_only());
+    assert_eq!(folder_named(&grouping, "Thesis").files, [draft]);
+
+    let (grouping, _, draft) = sorted_by_meaning(scoring(0.49, 0.0), thesis_only());
+    assert!(grouping.folders.is_empty());
+    assert_eq!(grouping.ungrouped, [draft]);
+}
+
+#[test]
+fn two_meaning_folders_tie_when_their_similarities_are_less_than_three_hundredths_apart() {
+    let (grouping, asked, draft) = sorted_by_meaning(scoring(0.7, 0.672), thesis_or_research());
+    assert_eq!(asked, ["draft.txt"]);
+    assert_eq!(folder_named(&grouping, "Research").files, [draft]);
+
+    let (grouping, asked, draft) = sorted_by_meaning(scoring(0.7, 0.668), thesis_or_research());
+    assert!(asked.is_empty());
+    assert_eq!(folder_named(&grouping, "Thesis").files, [draft]);
+}
+
+/// Lecture notes get the topic CS101 on one axis; anything else is the
+/// "archive" subfolder's file, at `archive`.
+struct ArchiveModels {
+    archive: Vector,
+}
+
+impl Models for ArchiveModels {
+    fn card_model_id(&self) -> String {
+        "archive-card".to_string()
+    }
+
+    fn embedding_model_id(&self) -> String {
+        "archive-embedding".to_string()
+    }
+
+    fn card(&mut self, content: &Content) -> Result<Card, String> {
+        let topic = if content.body.contains("lecture") {
+            "CS101"
+        } else {
+            "Archive"
+        };
+        Ok(Card {
+            topic: topic.to_string(),
+            kind: "notes".to_string(),
+            summary: content.body.clone(),
+        })
+    }
+
+    fn embed(&mut self, texts: &[String]) -> Result<Vec<Vector>, String> {
+        Ok(texts
+            .iter()
+            .map(|t| {
+                if t.starts_with("CS101") {
+                    vec![1.0, 0.0]
+                } else {
+                    self.archive.clone()
+                }
+            })
+            .collect())
+    }
+
+    fn place(&mut self, _: &Question) -> Result<Option<usize>, String> {
+        Ok(None)
+    }
+
+    fn device(&self) -> Option<String> {
+        None
+    }
+}
+
+/// The subfolder the CS101 folder is matched to, if any, and the "archive"
+/// subfolder's path.
+fn cs101_matched_beside_an_archive(archive_similarity: f32) -> (Option<PathBuf>, PathBuf) {
+    let dir = scan_folder();
+    let root = dir.path();
+    let text = "Week one lecture on algorithms, sorting and searching with worked examples.";
+    for name in ["week 1.txt", "week 2.txt", "week 3.txt"] {
+        fs::write(root.join(name), format!("{name}: {text}")).unwrap();
+    }
+    fs::create_dir(root.join("archive")).unwrap();
+    fs::write(root.join("archive/old.txt"), "Old notes kept for later.").unwrap();
+    let store_dir = tempfile::tempdir().unwrap();
+    let scan = scanned(root);
+    let store = CardStore::open(store_dir.path());
+    let input = Input {
+        scan: &scan,
+        settings: Settings {
+            existing_folder_threshold: 0.86,
+            ..Settings::default()
+        },
+        store: &store,
+        pdfium: None,
+        tessdata: None,
+        rules: &[],
+    };
+    let mut models = ArchiveModels {
+        archive: vec![
+            archive_similarity,
+            (1.0 - archive_similarity * archive_similarity).sqrt(),
+        ],
+    };
+
+    let analysis = analyse(
+        &input,
+        &mut models,
+        &AtomicBool::new(false),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+
+    let cs101 = folder_named(&analysis.grouping, "CS101");
+    (cs101.existing.clone(), scan.root.join("archive"))
+}
+
+#[test]
+fn a_suggested_folder_matches_a_subfolder_from_the_existing_folder_threshold_and_not_just_under_it()
+{
+    let (existing, archive) = cs101_matched_beside_an_archive(0.861);
+    assert_eq!(existing, Some(archive));
+
+    let (existing, _) = cs101_matched_beside_an_archive(0.859);
+    assert_eq!(existing, None);
+}

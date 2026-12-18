@@ -52,3 +52,33 @@ pub fn is_hidden(_entry: &DirEntry) -> bool {
 pub fn is_package(_folder: &Path) -> bool {
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disk_root_is_exactly_as_deep_as_its_mount_folder_allows() {
+        let cases = [
+            ("/", true),
+            ("/mnt", true),
+            ("/mnt/usb", true),
+            ("/mnt/usb/photos", false),
+            ("/media", true),
+            ("/media/alice", true),
+            ("/media/alice/usb", true),
+            ("/media/alice/usb/photos", false),
+            ("/run/media", true),
+            ("/run/media/alice/usb", true),
+            ("/run/media/alice/usb/photos", false),
+            ("/run", false),
+            ("/MEDIA/Alice/USB", true),
+            ("/mnt/../etc", false),
+            ("/mntx/usb", false),
+            ("/home/alice", false),
+        ];
+        for (path, expected) in cases {
+            assert_eq!(is_disk_root(Path::new(path)), expected, "{path}");
+        }
+    }
+}

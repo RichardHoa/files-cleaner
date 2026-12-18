@@ -206,6 +206,21 @@ Model output is untrusted text, so these pure functions should take any input wi
 
 After Phase 10, **tier 2 should be at ≥ 85%.**
 
+## Phase 11: Interval boundaries (tiers 1 and 2)
+
+Each limit is tested on both sides of its edge. Float cutoffs are tested ±0.001 (±0.01 for the fixed 0.5), as exact equality isn't reliable in floats.
+
+| # | Where | Test | Edge |
+|---|---|---|---|
+| 11.1 | `core/src/protection/linux.rs` `is_disk_root` (tier 1) | `a_disk_root_is_exactly_as_deep_as_its_mount_folder_allows` (unit, Linux only, so it runs on CI only) | 1 name below `/mnt`, 2 below `/media` and `/run/media`, and one deeper |
+| 11.2 | `core/src/session_id.rs` `civil_from_days` (tier 1) | `every_day_from_1970_to_2400_follows_the_day_before_it`, `ids_across_a_day_month_or_year_edge_name_both_sides_and_sort_by_time` (unit) | Month, year, leap and century edges, checked against the calendar rules, not a copy of the formula |
+| 11.3 | `core/src/folder_name.rs` `safe_folder_name` (tier 2) | `core/tests/folder_name.rs` (4 tests) | 100 characters, and 240 bytes on a whole character. **Fixed a bug:** names were capped in characters only, so 100 CJK or emoji characters went past ext4's 255-byte limit and creating the folder failed during the Run |
+| 11.4 | `grouping/src/cluster.rs` `cluster` (tier 2) | `two_files_group_only_when_their_similarity_clears_the_threshold` (unit) | `folder_threshold` |
+| 11.5 | `grouping/src/lib.rs` `meaning_fit` (tier 2) | `a_file_joins_a_meaning_folder_from_a_similarity_of_one_half_and_stays_just_under_it`, `two_meaning_folders_tie_when_their_similarities_are_less_than_three_hundredths_apart` (engine.rs) | `MEANING_THRESHOLD` 0.5, `TIE_MARGIN` 0.03 |
+| 11.6 | `grouping/src/lib.rs` existing-folder match (tier 2) | `a_suggested_folder_matches_a_subfolder_from_the_existing_folder_threshold_and_not_just_under_it` (engine.rs) | `existing_folder_threshold` |
+
+Edges left untested on purpose, most serious first: clash names for hidden files (`clash.rs` 50, 59); date buckets checked only on some weekdays (`engine.rs` `date_buckets_put_each_file_by_its_distance_from_today`); the smallest folder size (`lib.rs` 834, `cluster.rs` 100); the half-share rule for a topic (`lib.rs` 1199); mark lengths (`marks.rs`); the 64 KiB partial hash (`duplicates.rs`), which can only miss a duplicate since every candidate gets the full hash too; reader caps (`read.rs`); the 1-hour cleanup of temp files (`atomic_file.rs`); prompt and batch sizes; and progress intervals.
+
 ---
 
 ## Ground rules for every test
@@ -228,3 +243,4 @@ After Phase 10, **tier 2 should be at ≥ 85%.**
 - [x] Phase 8: Reading text out of files
 - [x] Phase 9: Grouping engine paths
 - [x] Phase 10: Planner, scanner and config (tier 2 ≥ 85%)
+- [x] Phase 11: Interval boundaries (11.1 untested until it runs on Linux CI)
