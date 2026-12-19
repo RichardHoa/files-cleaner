@@ -307,6 +307,17 @@ fn warns_about_a_never_touch_path_as_the_scan_root_but_scans_it() {
 }
 
 #[test]
+fn the_warning_for_a_protected_folder_itself_doesnt_say_it_is_inside_one() {
+    let home = scan_root();
+    write(home.path(), "Downloads/Keep/a.txt", "a");
+    let config = config(r#"{ "neverTouch": ["~/Downloads/Keep"] }"#, home.path());
+
+    let reason = scan_root_warning(&home.path().join("Downloads/Keep"), &config).unwrap();
+
+    assert!(!reason.contains("it is inside"), "{reason}");
+}
+
+#[test]
 fn an_ordinary_folder_has_no_warning() {
     let home = scan_root();
     write(home.path(), "Downloads/a.txt", "a");

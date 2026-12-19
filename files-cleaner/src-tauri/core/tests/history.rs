@@ -370,3 +370,53 @@ fn a_kept_copy_is_followed_past_a_later_session_that_cant_be_read() {
         })
     );
 }
+
+#[test]
+fn a_kept_copy_trashed_then_put_back_and_lost_is_unknown_not_in_the_trash() {
+    let dir = scan_root();
+    let journal = journal_dir();
+    let (session, kept) = trash_a_duplicate(&dir, journal.path());
+    let scanned = scan(dir.path(), &empty_config(dir.path())).unwrap();
+    let trashing = build_suggested_folders_plan(
+        &scanned,
+        &[SuggestedFolderChoice {
+            under: Vec::new(),
+            name: "Old".to_string(),
+            choice: FolderChoice::CreateHere,
+            files: vec![(real_path(&dir.path().join(&kept)), FileChoice::Trash)],
+        }],
+    )
+    .unwrap();
+    let later = run(&trashing, &all_ids(&trashing), journal.path())
+        .unwrap()
+        .session_id
+        .unwrap();
+    undo(&later, journal.path()).unwrap();
+    fs::remove_file(dir.path().join(&kept)).unwrap();
+
+    assert_eq!(kept_copy(&session, journal.path()), Some(KeptCopy::Unknown));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_scan_root_lock_that_cant_be_opened_is_reported_not_taken_as_free() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = scan_root();
+    let journal = journal_dir();
+    let root = real_path(dir.path());
+    drop(lock_scan_root(journal.path(), &root).unwrap());
+    let lock = fs::read_dir(journal.path().join("scan-roots"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&lock).is_ok() {
+        return;
+    }
+
+    let busy = busy_scan_root(journal.path(), &root.join("file.txt"));
+
+    assert!(busy.is_err(), "{busy:?}");
+}

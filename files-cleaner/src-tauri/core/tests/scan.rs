@@ -208,6 +208,35 @@ fn lists_the_topmost_empty_folders_and_never_one_holding_a_hidden_or_protected_i
     );
 }
 
+/// Scrivener isn't installed, so only the app's own list says `.scriv` is one.
+#[test]
+fn a_folder_with_a_known_package_extension_is_a_package_though_the_os_doesnt_say_so() {
+    let dir = scan_root();
+    write(dir.path(), "Novel.scriv/Files/draft.rtf", "draft");
+
+    let result = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    assert_eq!(relative_paths(&result, dir.path()), ["Novel.scriv"]);
+    assert!(result.entries[0].is_package);
+}
+
+/// `.scptd` isn't on the app's list: only macOS says it is a Package.
+#[test]
+#[cfg(target_os = "macos")]
+fn a_folder_macos_calls_a_package_is_one_though_the_app_doesnt_list_it() {
+    let dir = scan_root();
+    write(
+        dir.path(),
+        "Tool.scptd/Contents/Resources/main.scpt",
+        "script",
+    );
+
+    let result = scan(dir.path(), &empty_config(dir.path())).unwrap();
+
+    assert_eq!(relative_paths(&result, dir.path()), ["Tool.scptd"]);
+    assert!(result.entries[0].is_package);
+}
+
 #[test]
 fn treats_packages_as_one_item_with_their_total_size() {
     let dir = scan_root();

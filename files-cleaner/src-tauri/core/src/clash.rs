@@ -89,6 +89,7 @@ mod tests {
             (file, "a (2).pdf", &["a (2).pdf", "a (3).pdf"], "a (4).pdf"),
             (file, "a (x).pdf", &["a (x).pdf"], "a (x) (1).pdf"),
             (file, "a ().pdf", &["a ().pdf"], "a () (1).pdf"),
+            (file, "a (+1).pdf", &["a (+1).pdf"], "a (+1) (1).pdf"),
             (file, "a(2).pdf", &["a(2).pdf"], "a(2) (1).pdf"),
             (
                 file,

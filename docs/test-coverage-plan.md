@@ -223,6 +223,75 @@ Edges left untested on purpose, most serious first: clash names for hidden files
 
 ---
 
+## Phase 12: Mutation testing (tier 1)
+
+Coverage says a line ran. `cargo-mutants` says whether a test would fail if that line were wrong: it plants one small bug at a time and runs the suite against it.
+
+Run it from `files-cleaner/src-tauri`. The command needs two things:
+
+- **Run from a folder outside the system temp folder.** cargo-mutants copies the tree into `$TMPDIR`, and `/private/var/folders` is a Protected Path, so the unmutated baseline fails. Point `TMPDIR` at a folder of your own. `.mutants-tmp` next to the repo is gitignored.
+- **Name only the files this OS compiles.** A `linux.rs` or `windows.rs` mutant builds on macOS without being compiled at all, so it always reads as missed.
+
+```sh
+TMPDIR=../../.mutants-tmp cargo mutants -p files-cleaner-core -j 3 \
+  -f core/src/executor.rs -f core/src/journal.rs -f core/src/session_journal.rs \
+  -f core/src/sessions.rs -f core/src/clash.rs \
+  -f core/src/protection/mod.rs -f core/src/protection/app_files.rs \
+  -f core/src/protection/dev_folders.rs -f core/src/protection/macos.rs \
+  -f core/src/os_trash/mod.rs -f core/src/os_trash/macos.rs
+# After adding tests, retest only what was missed:
+TMPDIR=../../.mutants-tmp cargo mutants --iterate -p files-cleaner-core -j 3 -f …
+```
+
+A full run takes about 2 hours on 8 cores. `--iterate` takes about 35 minutes.
+
+### Results (19 Dec 2026, macOS)
+
+| Run | Mutants | Caught | Missed | Timeout | Unviable |
+|---|---|---|---|---|---|
+| First run | 362 | 257 | 53 | 2 | 50 |
+| After the new tests | 362 | **279** | **31** | 2 | 50 |
+
+Both timeouts (`delete !` in `clash.rs` `free_name` and `free_folder_name`) loop forever, so a test notices them.
+
+Tests added for 22 of the missed mutants:
+
+| Test | Catches |
+|---|---|
+| `a_folder_with_no_trash_is_blocked_in_the_plan_and_skipped_with_a_note_at_run_time` (os_trash.rs, now checks `TrashRefused`) | `executor.rs` 232 |
+| `undo_of_a_trashed_file_whose_place_a_folder_took_says_the_name_is_taken` | `executor.rs` 542 |
+| `retrying_one_skipped_operation_leaves_the_other_skipped_ones_alone` | `executor.rs` 704 |
+| `undo_is_refused_while_a_scan_root_holding_where_a_file_was_moved_is_busy` | `executor.rs` 751 |
+| `a_move_cut_short_whose_file_is_gone_from_both_places_isnt_counted_as_done` | `executor.rs` 796 |
+| `undoing_a_trashed_folder_made_again_since_brings_back_an_empty_folder_it_held`. **The mutant deleted the empty subfolder.** | `executor.rs` 1019 |
+| `a_scan_root_lock_that_cant_be_opened_is_reported_not_taken_as_free` (history.rs, `#[cfg(unix)]`) | `journal.rs` 198 |
+| `forgetting_all_files_removes_the_scan_root_locks`, `forgetting_all_files_before_anything_was_recorded_succeeds`, `forgetting_all_files_says_so_when_the_scan_root_locks_cant_be_removed` (the last one `#[cfg(unix)]`) | `journal.rs` 255, 256 (×3) |
+| `deleting_every_session_says_so_when_an_old_journal_cant_be_deleted` | `journal.rs` 521 (×2) |
+| `an_old_journal_whose_complete_last_line_is_damaged_is_left_where_it_is` | `journal.rs` 538 |
+| `deleting_every_session_from_a_read_only_journal_says_so_and_keeps_them` (`#[cfg(unix)]`). **The mutant deleted every Session.** | `journal.rs` 415, 425 |
+| `a_clashing_name_gets_the_first_free_suffix` (clash.rs unit test, new row `a (+1).pdf`): `u64` parsing takes a leading `+` | `clash.rs` 61 |
+| `an_old_journals_trash_cut_short_after_it_reached_its_holding_folder_can_still_be_undone` (os_trash.rs) | `session_journal.rs` 72 |
+| `a_kept_copy_trashed_then_put_back_and_lost_is_unknown_not_in_the_trash` (history.rs) | `sessions.rs` 237 |
+| `a_folder_with_a_known_package_extension_is_a_package_though_the_os_doesnt_say_so` (scan.rs) | `protection/mod.rs` 63 |
+| `a_folder_macos_calls_a_package_is_one_though_the_app_doesnt_list_it` (scan.rs, macOS only) | `protection/macos.rs` 41 |
+| `the_warning_for_a_protected_folder_itself_doesnt_say_it_is_inside_one` (protection.rs) | `protection/mod.rs` 155 |
+
+### Mutants we accept
+
+Each of the 31 still missed, with the reason:
+
+- **System Trash, checked on CI only** (12): `os_trash/mod.rs` 38 (×3), 42, 46 and 50, and `os_trash/macos.rs` 14 (×2), 18, 30 and 35 (×2). The `system_trash` tests are `#[ignore]`d so a local run never fills your Trash. CI's run catches the `trash`, `put_back` and `blocked` ones. Two stay missed even there: `forget` does nothing on macOS, so emptying it changes nothing, and `put_back`'s line 35 only words the Full Disk Access hint. `blocked → None` matches what macOS already returns.
+- **Windows-only paths** (9): `journal.rs` 235–237 (`key` for `\\?\` prefixes), and `protection/mod.rs` 79, 80, 83 (×3) and 197 (`canonical` and `comparable` drive letters). They run on a Windows runner only.
+- **Cross-disk move** (1): `executor.rs` 1003, the `CrossesDevices` wording. `other_disk.rs` covers it on Linux CI.
+- **Wording only** (3): `executor.rs` 510 (×2) and 511 pick "trashed folder", "trashed copy" or "moved item" for a note.
+- **Progress bar only** (2): `executor.rs` 358 and 368 change how often progress is reported and the count between reports. No file is touched differently, and testing it needs a run longer than the 100 ms interval.
+- **Equivalent** (2):
+  - `executor.rs` 474 `&& → ||`: only a trashed folder's source holds another Operation's source in the same Session.
+  - `executor.rs` 572 `> → >=`: a Session never puts an item where one of its own Operations took one from, so counting itself as newer finds no conflict.
+- **OS errors and races we can't produce on demand** (2):
+  - `journal.rs` 279: an insert error other than a clashing id.
+  - `journal.rs` 521 guard `false`: an old Journal file gone between listing and deleting it.
+
 ## Ground rules for every test
 
 - Name tests as a sentence about the behavior, like the existing ones (`redo_trashes_an_undone_file_again`).
@@ -244,3 +313,4 @@ Edges left untested on purpose, most serious first: clash names for hidden files
 - [x] Phase 9: Grouping engine paths
 - [x] Phase 10: Planner, scanner and config (tier 2 ≥ 85%)
 - [x] Phase 11: Interval boundaries (11.1 untested until it runs on Linux CI)
+- [x] Phase 12: Mutation testing (279 caught, 31 missed, every miss on the accepted list)
