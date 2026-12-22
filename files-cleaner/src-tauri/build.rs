@@ -82,7 +82,25 @@ fn main() {
     println!("cargo:rerun-if-changed=pdfium");
     println!("cargo:rerun-if-changed=tessdata");
     println!("cargo:rerun-if-changed=vulkan");
-    tauri_build::build()
+    let mut windows = tauri_build::WindowsAttributes::new();
+    if os == "windows" && env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        windows = tauri_build::WindowsAttributes::new_without_app_manifest();
+        embed_manifest(&manifest.join("windows-app-manifest.xml"));
+    }
+    tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
+        .expect("tauri-build failed");
+}
+
+/// tauri-build links its manifest into the app binary only, so the test
+/// binaries load the old comctl32 without TaskDialogIndirect and die with
+/// STATUS_ENTRYPOINT_NOT_FOUND before any test runs. Same manifest, given to
+/// the linker for both.
+fn embed_manifest(file: &Path) {
+    println!("cargo:rerun-if-changed={}", file.display());
+    for kind in ["bins", "tests"] {
+        println!("cargo:rustc-link-arg-{kind}=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg-{kind}=/MANIFESTINPUT:{}", file.display());
+    }
 }
 
 fn fetch_pdfium(folder: &Path, os: &str, arch: &str) -> Result<(), String> {
